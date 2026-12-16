@@ -1,5 +1,5 @@
 """LanePulse (formerly Traffic Analysis Workbench) foundations."""
-__version__ = "0.2.19"
+__version__ = "0.2.20"
 
 
 def safe_console() -> None:
