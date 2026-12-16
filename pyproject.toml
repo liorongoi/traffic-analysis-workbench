@@ -20,7 +20,7 @@ dependencies = [
     "watchdog>=4.0",       # filesystem notifications, with periodic reconciliation as the fallback
     "psutil>=5.9",          # non-blocking process/system resource figures in the progress UI
     "openvino>=2025.3",     # runs SAM 3.1 (open-vocabulary detection and segmentation) on the CPU
-    "tokenizers>=0.20",     # SAM 3.1's text prompts (CLIP tokenizer)
+    "tokenizers>=0.20,<1",  # SAM 3.1's text prompts (CLIP tokenizer); 1.0 dropped Tokenizer.encode
     "tifffile>=2023.1",     # map coordinates of GeoTIFF orthophotos (geo-registration); OpenCV reads the pixels
 ]
 
