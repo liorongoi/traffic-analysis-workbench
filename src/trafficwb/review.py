@@ -459,9 +459,10 @@ class ReviewService:
 
     def approve_all_preview(self, flt: Filter | None = None) -> dict:
         """What 'Approve all' would cover: processed, not yet approved images in the current filter."""
-        rows = [r for r in self.results(flt) if r.processing_state == "done" and r.review_status == "unreviewed"]
+        every = self.results(flt, counts=False)
+        rows = [r for r in every if r.processing_state == "done" and r.review_status == "unreviewed"]
         return {"scope": (flt or Filter()).describe(), "count": len(rows), "version_ids": [r.source_version_id for r in rows],
-                "excluded_not_processed": sum(1 for r in self.results(flt) if r.processing_state != "done")}
+                "excluded_not_processed": sum(1 for r in every if r.processing_state != "done")}
 
     def approve_all_commit(self, preview: dict, author: str) -> int:
         """Record a bulk approval for exactly the images in the preview the operator saw."""
@@ -479,11 +480,26 @@ class ReviewService:
         return bid
 
     # ---------- results table ----------
+    def _latest_items(self) -> dict:
+        """The run item shown for every image, as _latest_item picks it, in one query."""
+        return {r["source_version_id"]: r for r in self.con.execute(
+            "SELECT * FROM run_item ORDER BY source_version_id, (processing_state='done'), id")}
+
+    def _review_statuses(self) -> dict[int, str]:
+        """review_status for every image that has a decision, in one query. Missing: unreviewed."""
+        return {r[0]: REVIEW_LABELS[r[1]] for r in self.con.execute(
+            "SELECT source_version_id, decision FROM review_decision ORDER BY id")}
+
     def results(self, flt: Filter | None = None, sort: str = "capture_utc", descending: bool = False,
-                offset: int = 0, limit: int | None = None) -> list[ResultRow]:
+                offset: int = 0, limit: int | None = None, counts: bool = True) -> list[ResultRow]:
+        """The results table. counts=False leaves out vehicle counts, flags and conditions, which need every image's
+        objects worked out, when only the order and the states are wanted (moving between images in review)."""
         flt = flt or Filter()
         if sort not in SORT_KEYS:
             raise ValueError(f"sort must be one of {SORT_KEYS}")
+        counts = counts or sort == "vehicle_count" or flt.min_vehicles is not None
+        latest = self._latest_items()
+        reviewed = self._review_statuses()
         zone = self.m.zone
         rows = self.con.execute(
             "SELECT v.id, f.rel_path, v.capture_utc, "
@@ -503,11 +519,11 @@ class ReviewService:
                 continue
             if flt.view_id is not None and r["view_id"] != flt.view_id:
                 continue
-            item = self._latest_item(vid)
+            item = latest.get(vid)
             pstate = item["processing_state"] if item else "not_queued"
             if flt.processing_state and pstate != flt.processing_state:
                 continue
-            rstatus = self.review_status(vid)
+            rstatus = reviewed.get(vid, "unreviewed")
             if flt.review_status and rstatus != flt.review_status:
                 continue
             local = None
@@ -521,6 +537,10 @@ class ReviewService:
             cmin = cmax = None
             confirmed = 0
             flags = []
+            if not counts:
+                out.append(ResultRow(vid, r["rel_path"], r["capture_utc"], local, r["view_id"], names.get(r["view_id"]),
+                                     None, None, pstate, rstatus, item["run_id"] if item else None))
+                continue
             cond = self.con.execute("SELECT condition, flags FROM image_condition WHERE source_version_id=?", (vid,)).fetchone()
             if pstate == "done":
                 objs = self.objects(vid, include_removed=False)
@@ -557,7 +577,7 @@ class ReviewService:
 
     def position(self, version_id: int, flt: Filter | None = None, sort: str = "capture_utc", descending: bool = False) -> dict:
         """Index of total plus previous and next image for the investigation screen."""
-        rows = self.results(flt, sort, descending)
+        rows = self.results(flt, sort, descending, counts=False)
         ids = [r.source_version_id for r in rows]
         waiting = [r.processing_state == "done" and r.review_status == "unreviewed" for r in rows]
         if version_id not in ids:

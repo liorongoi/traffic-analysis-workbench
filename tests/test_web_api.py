@@ -141,6 +141,11 @@ def test_wizard_preview_create_process_review_export(env):
     pos = item["position"]
     assert {k: pos[k] for k in ("index", "total", "prev", "next")} == {"index": 1, "total": 6, "prev": None, "next": ids[1]}
     assert pos["next_unreviewed"] == ids[1] and pos["unreviewed"] == 6 and [a["id"] for a in pos["around"]] == ids
+    # The review screen asks for the marks and the place in the list apart, so the marks do not wait for the list.
+    alone = c.post(f"/api/missions/{mid}/items/{vid}?position=false", json={}, headers=H1).json()
+    assert "position" not in alone and alone["objects"] == item["objects"]
+    assert c.post(f"/api/missions/{mid}/items/{vid}/position", json={}, headers=H1).json() == pos
+    assert c.post(f"/api/missions/{mid}/items/999999/position", json={}, headers=H1).status_code == 404
     listed = c.get("/api/missions").json()["missions"][0]["review"]
     assert listed == {"unreviewed": 6, "first_unreviewed": ids[0], "approved": 0, "processed": 6, "latest": ids[-1]}
     # The polled list leaves the review figures out; one mission can be asked for alone; a warning is said in words.
