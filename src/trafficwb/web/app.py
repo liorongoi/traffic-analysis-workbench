@@ -1526,7 +1526,7 @@ def create_app(data_root: Path | str, detector_factory: Callable | None = None,
             os.replace(tmp, cache)
         return FileResponse(cache, headers={"Cache-Control": "private, max-age=86400"})
 
-    def _item(m: Mission, version_id: int, body: FilterBody | None, sort: str, desc: bool) -> dict:
+    def _item(m: Mission, version_id: int, body: FilterBody | None, sort: str, desc: bool, position: bool = True) -> dict:
         from ..night_service import NightService
         rs = ReviewService(m)
         vs = ViewService(m)
@@ -1571,13 +1571,23 @@ def create_app(data_root: Path | str, detector_factory: Callable | None = None,
             "bands": NightService(m).bands(view_id) if cond and cond["condition"] in ("night", "dusk") else None,
             "regions": [{"uid": x.uid, "kind": x.kind, "name": x.name, "polygon": x.polygon}
                         for x in regions.include + regions.exclude],
-            "position": rs.position(version_id, flt(body), sort, desc),
+            # Where the image sits in the results list takes every image of the mission to work out, so the review
+            # screen asks for it apart (position=false here, then .../position) and the marks need not wait for it.
+            **({"position": rs.position(version_id, flt(body), sort, desc)} if position else {}),
         }
 
     @app.post("/api/missions/{mission_id}/items/{version_id}")
     def item_get(version_id: int, body: FilterBody | None = None, sort: str = "capture_utc", desc: bool = False,
-                 m: Mission = Depends(mission)):
-        return _item(m, _vid(m, version_id), body, sort, desc)
+                 position: bool = True, m: Mission = Depends(mission)):
+        return _item(m, _vid(m, version_id), body, sort, desc, position)
+
+    @app.post("/api/missions/{mission_id}/items/{version_id}/position")
+    def item_position(version_id: int, body: FilterBody | None = None, sort: str = "capture_utc", desc: bool = False,
+                      m: Mission = Depends(mission)):
+        try:
+            return ReviewService(m).position(_vid(m, version_id), flt(body), sort, desc)
+        except ValueError as exc:
+            raise ApiError(400, "bad_query", str(exc)) from None
 
     def _edit(fn):
         try:

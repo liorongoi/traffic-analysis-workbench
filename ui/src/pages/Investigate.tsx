@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, ApiError, Box, Candidate, Item, Obj, post, REVIEW_LABEL } from "../api";
+import { api, ApiError, Box, Candidate, Item, Obj, Position, post, REVIEW_LABEL } from "../api";
 import { go } from "../router";
 import { useZoom } from "../components/zoom";
 import { loadQuery } from "./Mission";
@@ -58,19 +58,70 @@ export default function Investigate({ missionId, versionId }: { missionId: strin
   const { stageRef, view, size, zoomAt, panBy, centerOn, fit } = useZoom(item != null);
   const q = loadQuery(missionId);
 
+  // The marks of an image come on their own, quickly; where it sits in the list (which takes the whole mission to work
+  // out) comes after. An answer for an image no longer shown is dropped, so the marks never sit on another image.
+  const shown = useRef(versionId);
+  shown.current = versionId;
+  const cache = useRef(new Map<number, Item>());
+  const [posOf, setPosOf] = useState<{ v: number; p: Position } | null>(null);
+  const fetchItem = (v: number) => post<Item>(`/missions/${missionId}/items/${v}?position=false`);
+  const fetchPos = (v: number) => post<Position>(`/missions/${missionId}/items/${v}/position?sort=${q.sort}&desc=${q.desc}`, q.filter);
+  const keep = (it: Item) => {
+    const c = cache.current;
+    c.delete(it.id);
+    c.set(it.id, it);
+    while (c.size > 24) c.delete(c.keys().next().value!);
+  };
   const load = useCallback(async () => {
+    const v = versionId;
     try {
-      setItem(await post(`/missions/${missionId}/items/${versionId}?sort=${q.sort}&desc=${q.desc}`, q.filter));
+      const it = await fetchItem(v);
+      keep(it);
+      if (shown.current !== v) return;
+      setItem(it);
       setErr(null);
-    } catch (e) { setErr((e as ApiError).message); }
+    } catch (e) { if (shown.current === v) setErr((e as ApiError).message); }
   }, [missionId, versionId]);
+  const loadPos = useCallback(async () => {
+    const v = versionId;
+    try {
+      const p = await fetchPos(v);
+      // An answer for an image already left still helps while keys are pressed fast (its neighbours are known), but
+      // never replaces the answer for the image shown.
+      setPosOf((was) => (was && was.v === shown.current && v !== shown.current ? was : { v, p }));
+    } catch { /* the buttons stay as they were */ }
+  }, [missionId, versionId]);
+  // Until the new place in the list arrives, the one before it still knows the images either side of this one.
+  const pos: Position | null = (() => {
+    if (!posOf) return null;
+    if (posOf.v === versionId) return posOf.p;
+    const a = posOf.p.around ?? [];
+    const i = a.findIndex((x) => x.id === versionId);
+    if (i < 0) return null;
+    return { ...posOf.p, index: a[i].index, prev: a[i - 1]?.id ?? null, next: a[i + 1]?.id ?? null, next_unreviewed: undefined };
+  })();
   const loadPlates = useCallback(async () => {
     try {
       const r = await api(`/missions/${missionId}/plates?version_id=${versionId}&limit=500`);
       setPlates(Object.fromEntries(r.plates.map((p: any) => [p.object_uid, p])));
     } catch { setPlates({}); }        // not a plate recognition mission
   }, [missionId, versionId]);
-  useEffect(() => { setSel(null); setPickedLights([]); setDrag(null); fit(); load(); loadPlates(); }, [load, loadPlates, fit]);
+  useEffect(() => {
+    setSel(null); setPickedLights([]); setDrag(null); fit();
+    // An image already fetched (the one before or after, fetched ahead) shows its marks at once; a fresh copy follows.
+    const ready = cache.current.get(versionId);
+    if (ready) setItem(ready);
+    load(); loadPos(); loadPlates();
+  }, [load, loadPos, loadPlates, fit]);
+  // Fetch the images either side ahead of time, marks and picture both, so the next key press shows them together.
+  useEffect(() => {
+    if (!pos || posOf?.v !== versionId) return;
+    for (const v of [pos.next, pos.prev, pos.next_unreviewed]) {
+      if (!v || v === versionId || cache.current.has(v)) continue;
+      fetchItem(v).then(keep).catch(() => { /* fetched when opened */ });
+      new Image().src = `/api/missions/${missionId}/images/${v}`;
+    }
+  }, [posOf]);
   useEffect(() => {
     setDrawPlate(false); setPlateBox(null); setPlateText("");
     // Bring the selected object's panel into view when it was picked from a long list or the image.
@@ -78,7 +129,7 @@ export default function Investigate({ missionId, versionId }: { missionId: strin
   }, [sel?.uid]);
 
   const run = async (fn: () => Promise<unknown>) => {
-    try { await fn(); await load(); } catch (e) { setErr((e as ApiError).message); }
+    try { await fn(); await load(); loadPos(); } catch (e) { setErr((e as ApiError).message); }
   };
   const base = `/missions/${missionId}/items/${versionId}`;
   const objAct = (uid: string, body: object) => run(() => api(`${base}/objects/${uid}`, { method: "PATCH", body }));
@@ -88,9 +139,9 @@ export default function Investigate({ missionId, versionId }: { missionId: strin
   const approve = async () => {
     try {
       await post(`${base}/decision/approve`);
-      const next = item?.position.next_unreviewed;
+      const next = (posOf?.v === versionId ? posOf.p : await fetchPos(versionId)).next_unreviewed;
       if (next && next !== versionId) go(`/m/${missionId}/i/${next}`);
-      else { await load(); setDoneMsg("Every image in this list is reviewed."); }
+      else { await load(); loadPos(); setDoneMsg("Every image in this list is reviewed."); }
     } catch (e) { setErr((e as ApiError).message); }
   };
   const markEmpty = (empty: boolean) => run(() => api(`${base}/empty`, { method: "PUT", body: { empty } }));
@@ -111,8 +162,8 @@ export default function Investigate({ missionId, versionId }: { missionId: strin
       else if (k === "+" || k === "=") zoomAt(1.5);
       else if (k === "-" || k === "_") zoomAt(1 / 1.5);
       else if (k === "0") fit();
-      else if (k === "k" && item.position.next) go(`/m/${missionId}/i/${item.position.next}`);   // K forward, J back
-      else if (k === "j" && item.position.prev) go(`/m/${missionId}/i/${item.position.prev}`);
+      else if (k === "k" && pos?.next) go(`/m/${missionId}/i/${pos.next}`);   // K forward, J back
+      else if (k === "j" && pos?.prev) go(`/m/${missionId}/i/${pos.prev}`);
       else if (k === "a") approve();
       else if (k === "b") setDrawing((d) => !d);
       else if (k === "h") setOverlays((o) => !o);
@@ -151,6 +202,9 @@ export default function Investigate({ missionId, versionId }: { missionId: strin
 
   if (err && !item) return <div className="page"><div className="msg err">{err}</div></div>;
   if (!item) return <div className="page muted">Loading…</div>;
+  // The marks of the image before stay off this one until its own arrive.
+  const current = item.id === versionId;
+  const marks = overlays && current;
   const W = item.width ?? 1280, H = item.height ?? 720;
   // Line widths and labels keep their size on screen at every zoom, so a close look shows the pixels, not thicker lines.
   const sw = Math.max(1.5, W / 640) / view.z;
@@ -233,12 +287,12 @@ export default function Investigate({ missionId, versionId }: { missionId: strin
                 <line x1="0" y1="0" x2="0" y2={10 * sw} stroke="var(--exclude)" strokeWidth={sw} />
               </pattern>
             </defs>
-            {overlays && item.regions.map((r) => (
+            {marks && item.regions.map((r) => (
               <polygon key={r.uid} points={r.polygon.map((p) => p.join(",")).join(" ")}
                 fill={r.kind === "exclude" ? "url(#hatch)" : "rgba(90,150,255,0.10)"}
                 stroke={r.kind === "exclude" ? "var(--exclude)" : "var(--include)"} strokeWidth={sw} pointerEvents="none" />
             ))}
-            {overlays && item.bands?.rows && [["far", 0, item.bands.rows.far_until_row], ["middle", item.bands.rows.far_until_row, item.bands.rows.close_from_row],
+            {marks && item.bands?.rows && [["far", 0, item.bands.rows.far_until_row], ["middle", item.bands.rows.far_until_row, item.bands.rows.close_from_row],
               ["close", item.bands.rows.close_from_row, H]].map(([name, y0, y1]) => {
               const a = Math.max(0, Math.min(H, y0 as number)), b = Math.max(0, Math.min(H, y1 as number));
               if (b - a < 1) return null;
@@ -247,22 +301,22 @@ export default function Investigate({ missionId, versionId }: { missionId: strin
                 <text x={W - 6 * sw} y={a + 14 * sw} textAnchor="end" fill="var(--band)" fontSize={12 * sw} paintOrder="stroke" stroke="#000" strokeWidth={2.5 * sw}>{name as string}</text>
               </g>;
             })}
-            {overlays && (item.fixed_targets ?? []).map((t) => (
+            {marks && (item.fixed_targets ?? []).map((t) => (
               <g key={`ft${t.id}`} pointerEvents="none">
                 <rect x={t.box[0]} y={t.box[1]} width={t.box[2] - t.box[0]} height={t.box[3] - t.box[1]} fill="transparent"
                   stroke={STYLE.fixed.stroke} strokeWidth={sw} strokeDasharray={`${1 * sw} ${3 * sw}`} />
                 <text x={t.box[0]} y={t.box[3] + 11 * sw} fill={STYLE.fixed.stroke} fontSize={10 * sw} paintOrder="stroke" stroke="#000" strokeWidth={2.5 * sw}>fixed</text>
               </g>
             ))}
-            {overlays && item.objects.filter((o) => o.status === "present" || showRemoved).map((o: Obj) => rect(
+            {marks && item.objects.filter((o) => o.status === "present" || showRemoved).map((o: Obj) => rect(
               o.box, STYLE[o.origin],
               `${LETTER[o.origin]} ${o.cls}${o.score != null && o.correction === "none" ? " " + o.score.toFixed(2) : ""}${o.status === "removed" ? " removed" : ""}${o.in_region === 0 ? " (outside region)" : ""}`,
               sel?.kind === "obj" && sel.uid === o.uid, () => setSel({ kind: "obj", uid: o.uid }), o.status === "removed" || o.in_region === 0))}
-            {overlays && item.candidates.filter((c) => c.status === "unresolved" || c.status === "confirmed").map((c: Candidate) => rect(
+            {marks && item.candidates.filter((c) => c.status === "unresolved" || c.status === "confirmed").map((c: Candidate) => rect(
               c.box, c.status === "confirmed" ? STYLE.confirmed : STYLE.candidate,
               c.status === "confirmed" ? `C ${c.cls ?? "car"}` : `? ${c.count_min === c.count_max ? c.count_min : `${c.count_min}–${c.count_max}`}`,
               sel?.kind === "cand" && sel.uid === c.uid, () => setSel({ kind: "cand", uid: c.uid })))}
-            {overlays && Object.values(plates).filter((p: any) => (p.operator_box || p.box) && p.review !== "no_plate").map((p: any) => {
+            {marks && Object.values(plates).filter((p: any) => (p.operator_box || p.box) && p.review !== "no_plate").map((p: any) => {
               const b = p.operator_box ?? p.box;
               const label = p.readability === "unreadable" ? "plate unreadable" : p.text ?? p.machine_display ?? "";
               return <g key={`pl${p.id}`} pointerEvents="none">
@@ -273,7 +327,7 @@ export default function Investigate({ missionId, versionId }: { missionId: strin
             })}
             {plateBox && <rect x={plateBox[0]} y={plateBox[1]} width={plateBox[2] - plateBox[0]} height={plateBox[3] - plateBox[1]} fill="rgba(255,216,77,.15)"
               stroke={STYLE.plate.stroke} strokeWidth={sw * 1.5} strokeDasharray={`${6 * sw} ${3 * sw}`} pointerEvents="none" />}
-            {overlays && selCand && item.lights.map((l) => (
+            {marks && selCand && item.lights.map((l) => (
               <circle key={l.id} cx={l.cx} cy={l.cy} r={Math.max(4 * sw, Math.sqrt(l.area))} fill="none"
                 stroke={pickedLights.includes(l.id) ? "var(--human)" : selCand.member_ids.includes(l.id) ? "var(--candidate)" : "rgba(255,255,255,.5)"}
                 strokeWidth={sw} style={{ cursor: "pointer" }}
@@ -283,6 +337,7 @@ export default function Investigate({ missionId, versionId }: { missionId: strin
               fill={drawPlate ? "rgba(255,216,77,.15)" : "rgba(90,208,138,.15)"} stroke={drawPlate ? "var(--plate)" : "var(--human)"} strokeWidth={sw} strokeDasharray={`${8 * sw} ${4 * sw}`} />}
           </svg>
           </div>
+          {overlays && !current && <div className="stage-note quiet" role="status">Loading this image's results…</div>}
           {!overlays && <div className="stage-note quiet" role="status">Results hidden <span className="muted">press</span> <kbd>H</kbd> <span className="muted">to show</span></div>}
           {zoomed && size.w > 0 && (
             <div className="minimap" title="Where you are in the image. Click to move there."
@@ -318,9 +373,9 @@ export default function Investigate({ missionId, versionId }: { missionId: strin
           </div>
           {zoomed && !panning && <div className="zoom-hint muted">{drawAny ? <>Hold <kbd>Space</kbd> and drag to move</> : <>Drag to move, scroll to zoom</>}</div>}
         </div>
-        {(item.position.around?.length ?? 0) > 1 && (
+        {(pos?.around?.length ?? 0) > 1 && (
           <nav className="film" aria-label="Nearby images">
-            {item.position.around!.map((a) => (
+            {pos!.around!.map((a) => (
               <a key={a.id} href={`#/m/${missionId}/i/${a.id}`} className={a.id === versionId ? "cur" : ""} aria-current={a.id === versionId ? "true" : undefined}
                 title={`Image ${a.index}: ${a.processing_state !== "done" ? a.processing_state : REVIEW_LABEL[a.review_status as keyof typeof REVIEW_LABEL] ?? a.review_status}`}>
                 <img src={`/api/missions/${missionId}/thumbs/${a.id}?w=192`} alt={`Image ${a.index}`} loading="lazy" draggable={false} />
@@ -483,11 +538,11 @@ export default function Investigate({ missionId, versionId }: { missionId: strin
       </div>
       <div className="actionbar ws-bar">
         <a className="ws-back" href={`#/m/${missionId}/results`} title="Back to the results table">‹ Results</a>
-        <span className="ws-pos"><b>{item.position.index ?? "–"}</b> / {item.position.total}
-          {(item.position.unreviewed ?? 0) > 0 && <span className="attn"> · {item.position.unreviewed} to review</span>}</span>
+        <span className="ws-pos"><b>{pos?.index ?? "–"}</b> / {pos?.total ?? "…"}
+          {(pos?.unreviewed ?? 0) > 0 && <span className="attn"> · {pos!.unreviewed} to review</span>}</span>
         <span className="sep" aria-hidden="true" />
-        <button disabled={!item.position.prev} onClick={() => go(`/m/${missionId}/i/${item.position.prev}`)}>‹ Prev <kbd>J</kbd></button>
-        <button disabled={!item.position.next} onClick={() => go(`/m/${missionId}/i/${item.position.next}`)}>Next <kbd>K</kbd> ›</button>
+        <button disabled={!pos?.prev} onClick={() => go(`/m/${missionId}/i/${pos!.prev}`)}>‹ Prev <kbd>J</kbd></button>
+        <button disabled={!pos?.next} onClick={() => go(`/m/${missionId}/i/${pos!.next}`)}>Next <kbd>K</kbd> ›</button>
         <span className="sep" aria-hidden="true" />
         <button className={drawing ? "primary" : ""} onClick={() => setDrawing(!drawing)}>{drawing ? "Drag a box…" : "Draw missed"} <kbd>B</kbd></button>
         <select aria-label="Class for a drawn box" value={drawCls} onChange={(e) => { setDrawCls(e.target.value); e.target.blur(); }}>{CLASSES.map((c, i) => <option key={c} value={c}>{i + 1} {c}</option>)}</select>
@@ -497,7 +552,7 @@ export default function Investigate({ missionId, versionId }: { missionId: strin
         <button className="iconbtn" onClick={() => setHelp(true)} aria-label="Keyboard shortcuts"><kbd>?</kbd></button>
         <span className="sep" aria-hidden="true" />
         <button className="primary big" onClick={approve} disabled={item.processing_state !== "done"}
-          title="Approve means every vehicle inside the included regions is marked correctly. The image can then train and test models, and unmarked areas count as road with no vehicle.">{item.position.next_unreviewed && item.position.next_unreviewed !== versionId ? "Approve and next" : "Approve"} <kbd>A</kbd></button>
+          title="Approve means every vehicle inside the included regions is marked correctly. The image can then train and test models, and unmarked areas count as road with no vehicle.">{pos?.next_unreviewed && pos.next_unreviewed !== versionId ? "Approve and next" : "Approve"} <kbd>A</kbd></button>
       </div>
       {help && (
         <div className="dialog-bg" onClick={() => setHelp(false)}>

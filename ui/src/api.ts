@@ -147,12 +147,16 @@ export type Item = {
   /** Finished runs of this image, newest (the one shown) first. */
   runs?: { run_id: number; detector: { key: string; label: string }; model: string | null; detections: number;
     by_class: Record<string, number>; at: string | null }[];
-  position: { index: number | null; total: number; prev: number | null; next: number | null;
-    next_unreviewed?: number | null; unreviewed?: number;
-    around?: { id: number; index: number; review_status: string; processing_state: string }[] };
+  /** Left out when asked for with position=false; the review screen gets it apart, from .../position. */
+  position?: Position;
   classes?: string[];
   uncounted_classes?: string[];
 };
+
+/** Where an image sits in the results list as filtered and sorted: for moving between images in review. */
+export type Position = { index: number | null; total: number; prev: number | null; next: number | null;
+  next_unreviewed?: number | null; unreviewed?: number;
+  around?: { id: number; index: number; review_status: string; processing_state: string }[] };
 
 export type Job = {
   kind: string;

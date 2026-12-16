@@ -330,6 +330,25 @@ def test_results_filter_sort_and_position(mission):
     assert pos["prev"] == vid_of(m, f"0045A_{ts(0)}.jpg") and pos["next"] == vid_of(m, f"0045A_{ts(2)}.jpg")
 
 
+def test_position_skips_counts_but_keeps_order_and_states(mission):
+    # Moving between images in review needs only the order and the states, not every image's vehicles worked out.
+    m, src, _, rs = _processed(mission)
+    rs.add(vid_of(m, f"0045A_{ts(2)}.jpg"), (500, 300, 540, 330), "car", "lior")
+    rs.approve(vid_of(m, f"0045A_{ts(1)}.jpg"), "lior")
+    rs.reopen(vid_of(m, f"0045A_{ts(1)}.jpg"), "lior")
+    rs.approve(vid_of(m, f"0045A_{ts(3)}.jpg"), "lior")
+    for sort in ("capture_utc", "filename", "review_status", "processing_state", "vehicle_count"):
+        for flt in (None, Filter(review_status="unreviewed"), Filter(min_vehicles=4)):
+            full = [(r.source_version_id, r.processing_state, r.review_status, r.run_id) for r in rs.results(flt, sort, True)]
+            light = [(r.source_version_id, r.processing_state, r.review_status, r.run_id)
+                     for r in rs.results(flt, sort, True, counts=False)]
+            assert light == full, (sort, flt)
+    assert rs.results(counts=False)[0].vehicle_count is None
+    assert rs.results(sort="vehicle_count", counts=False)[0].vehicle_count is not None   # sorting by it needs it
+    pos = rs.position(vid_of(m, f"0045A_{ts(1)}.jpg"))
+    assert pos["unreviewed"] == 3 and pos["next_unreviewed"] == vid_of(m, f"0045A_{ts(2)}.jpg")
+
+
 # ---------- export ----------
 
 def test_export_csv_and_xlsx_traceable_without_overwrite(mission):
