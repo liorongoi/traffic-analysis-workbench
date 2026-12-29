@@ -8,12 +8,14 @@
 param(
   [Parameter(Mandatory)][string]$Target,
   [string]$From = $PSScriptRoot,
-  [switch]$Uninstall
+  [switch]$Uninstall,
+  # What this copy installed, for its uninstall. The SAM 3.1 GPU wizard runs this same script with its own list.
+  [string]$ListName = "detectors-installed.json"
 )
 $ErrorActionPreference = "Stop"
 $Models = Join-Path $Target "models"
 $Kept = Join-Path $Target "training"
-$List = Join-Path $Target "detectors-installed.json"
+$List = Join-Path $Target $ListName
 
 function Get-Venv {
   $cur = Join-Path $Target "current.txt"
@@ -101,4 +103,4 @@ if (Test-Path $cli) {
     if ($listed -notmatch [regex]::Escape($name)) { throw "LanePulse does not list $name after installing it." }
   }
 }
-Write-Host "Added $($packs.Count) detector sizes and $($weights.Count) training starting weights."
+Write-Host "Added $($packs.Count) model packs and $($weights.Count) training starting weights."

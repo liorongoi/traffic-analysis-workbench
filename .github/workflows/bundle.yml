@@ -21,7 +21,7 @@ env:
 jobs:
   bundle:
     runs-on: windows-latest
-    timeout-minutes: 75
+    timeout-minutes: 120
     outputs:
       version: ${{ steps.py.outputs.version }}
       torch: ${{ steps.torchv.outputs.torch }}
@@ -43,7 +43,22 @@ jobs:
           python -m pip install "rfdetr[train]>=1.12.1,<1.13" "onnx>=1.16"
       # Every detector size, as in the server and Mac builds. One Setup.exe holds at most 4.2 GB, so the largest sizes
       # go in a second wizard, LanePulse-Detectors (detectors.iss); without it the app uses the nearest size installed.
-      - run: python scripts/fetch_models.py --require-rfdetr --require-detr
+      # --sam3-gpu: SAM 3.1 for NVIDIA GPUs too, which goes in a third wizard (LanePulse-SAM3-GPU).
+      - run: python scripts/fetch_models.py --require-rfdetr --require-detr --sam3-gpu
+      - name: Set SAM 3.1 for NVIDIA GPUs aside for its own wizard (it fits in neither of the other two)
+        shell: pwsh
+        run: |
+          $g = "$env:RUNNER_TEMP\sam3gpu"
+          New-Item -ItemType Directory -Force "$g\models" | Out-Null
+          if (-not (Test-Path "models\sam3.1-onnx")) { throw "models\sam3.1-onnx was not fetched" }
+          Move-Item "models\sam3.1-onnx" "$g\models\sam3.1-onnx"
+          Copy-Item packaging\install-detectors.ps1 $g
+          Push-Location $g
+          Get-ChildItem -Recurse -File models | ForEach-Object {
+            "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $((Resolve-Path -Relative $_.FullName).Substring(2) -replace '\\', '/')"
+          } | Set-Content -Encoding ascii SHA256SUMS
+          Pop-Location
+          Write-Host ("SAM 3.1 GPU: {0:N2} GB" -f ((Get-ChildItem -Recurse -File $g | Measure-Object Length -Sum).Sum / 1GB))
       - name: Set the largest sizes aside for the detectors installer
         shell: pwsh
         run: |
@@ -115,7 +130,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
           & $iscc "/DDetDir=$env:RUNNER_TEMP\detectors" "/DAppVersion=${{ steps.py.outputs.version }}" "/DOutDir=$PWD\detectors-setup" packaging\detectors.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed for the detectors installer" }
-          Get-ChildItem setup, detectors-setup | Format-Table Name, Length
+          & $iscc "/DKind=sam3gpu" "/DDetDir=$env:RUNNER_TEMP\sam3gpu" "/DAppVersion=${{ steps.py.outputs.version }}" "/DOutDir=$PWD\sam3gpu-setup" packaging\detectors.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed for the SAM 3.1 GPU installer" }
+          Get-ChildItem setup, detectors-setup, sam3gpu-setup | Format-Table Name, Length
       - name: The previous build from main, to test updating over it
         shell: pwsh
         env:
@@ -266,9 +283,55 @@ jobs:
           if ($left -match "yolox-x") { throw "uninstalling the detectors left YOLOX-x" }
           if ($left -notmatch "yolox-s") { throw "uninstalling the detectors removed LanePulse's own YOLOX-s" }
           if (-not (Test-Path "$dir\current.txt")) { throw "uninstalling the detectors removed LanePulse" }
+          # SAM 3.1 for NVIDIA GPUs: added next to the detectors, each removed on its own.
+          Run-Setup $det "detectors-again"
+          Run-Setup (Get-ChildItem sam3gpu-setup -Filter *.exe | Select-Object -First 1).FullName "sam3gpu"
+          $after = (& $cli --models "$dir\models" list) -join "`n"
+          if ($after -notmatch "sam3.1-onnx") { throw "sam3.1-onnx is not installed after the SAM 3.1 GPU wizard" }
+          Uninstall-App "E7A3C1D5-92B4-4F6E-8D1A-3B5C7E9F0A62" "sam3gpu"
+          $left = (& $cli --models "$dir\models" list) -join "`n"
+          if ($left -match "sam3.1-onnx") { throw "uninstalling the SAM 3.1 GPU wizard left sam3.1-onnx" }
+          if ($left -notmatch "yolox-x") { throw "uninstalling the SAM 3.1 GPU wizard removed the detectors" }
+          if ($left -notmatch "sam3.1-w8a16") { throw "uninstalling the SAM 3.1 GPU wizard removed LanePulse's own SAM 3.1" }
+          Uninstall-App "B4D2A7C9-3E61-4F58-8A0D-5C9E1B7F2A43" "detectors-again"
           . "$PWD\.github\scripts\uninstall_check.ps1"
           New-Item -ItemType Directory -Force "$env:USERPROFILE\TrafficData\keep-me" | Out-Null
           Test-Uninstall -Dir $dir -Data "$env:USERPROFILE\TrafficData"
+          # Everything in one Setup run: the detectors wizard next to Setup, in two parts as the release splits it, and
+          # the SAM 3.1 GPU wizard (skipped here: no NVIDIA GPU). Setup joins and runs what it finds.
+          $one = "$env:RUNNER_TEMP\allinone"
+          New-Item -ItemType Directory -Force $one | Out-Null
+          $setupExe = Get-ChildItem setup -Filter *.exe | Select-Object -First 1
+          Copy-Item $setupExe.FullName $one
+          Copy-Item (Get-ChildItem sam3gpu-setup -Filter *.exe | Select-Object -First 1).FullName $one
+          $src = [IO.File]::OpenRead($det); $buf = New-Object byte[] (64MB); $half = [int64]($src.Length / 2)
+          try {
+            foreach ($n in 1, 2) {
+              $dst = [IO.File]::Create("$one\$(Split-Path -Leaf $det).00$n")
+              try {
+                $left = if ($n -eq 1) { $half } else { $src.Length - $half }
+                while ($left -gt 0) { $r = $src.Read($buf, 0, [int][Math]::Min($buf.Length, $left)); $dst.Write($buf, 0, $r); $left -= $r }
+              } finally { $dst.Dispose() }
+            }
+          } finally { $src.Dispose() }
+          Run-Setup "$one\$($setupExe.Name)" "allinone"
+          Get-Content "$dir\logs\install-addons.log" | Out-Host
+          $sum = Get-Content "$dir\logs\install-addons-summary.txt" -Raw
+          Write-Host $sum
+          if ($sum -notmatch "Largest detector sizes: added") { throw "Setup did not add the detectors wizard beside it" }
+          if ($sum -notmatch "SAM 3.1 on the NVIDIA GPU: skipped") { throw "Setup did not skip the SAM 3.1 GPU wizard without a GPU" }
+          $venv = (Get-Content "$dir\current.txt" -Raw).Trim()
+          $after = (& "$venv\Scripts\trafficwb-models.exe" --models "$dir\models" list) -join "`n"
+          if ($after -notmatch "yolox-x") { throw "yolox-x is not installed after the all-in-one Setup" }
+          & "$dir\autostart.ps1" -Mode remove | Out-Host
+          Uninstall-App "B4D2A7C9-3E61-4F58-8A0D-5C9E1B7F2A43" "detectors-allinone"
+          Test-Uninstall -Dir $dir -Data "$env:USERPROFILE\TrafficData"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LanePulse-SAM3-GPU-${{ steps.py.outputs.version }}
+          path: sam3gpu-setup/*.exe
+          compression-level: 0
+          retention-days: 90
       - uses: actions/upload-artifact@v4
         with:
           name: LanePulse-Detectors-${{ steps.py.outputs.version }}
@@ -302,7 +365,11 @@ jobs:
       - name: Make room on drive C
         shell: pwsh
         run: |
-          foreach ($d in "C:\Android", "C:\ghcup", "C:\hostedtoolcache\windows\Java_Temurin-Hotspot_jdk", "C:\Program Files\dotnet\sdk\6*") {
+          foreach ($d in "C:\Android", "C:\ghcup", "C:\hostedtoolcache\windows\Java_Temurin-Hotspot_jdk", "C:\Program Files\dotnet\sdk\6*",
+                       "C:\hostedtoolcache\windows\go", "C:\hostedtoolcache\windows\Ruby", "C:\hostedtoolcache\windows\PyPy",
+                       "C:\hostedtoolcache\windows\CodeQL", "C:\msys64", "C:\Strawberry", "C:\Miniconda", "C:\rtools4*",
+                       "C:\Program Files\LLVM", "C:\Program Files\R", "C:\Program Files\PostgreSQL", "C:\Program Files\MongoDB",
+                       "C:\Program Files\Microsoft SQL Server", "C:\Program Files (x86)\Android") {
             Get-Item $d -ErrorAction SilentlyContinue | ForEach-Object { cmd /c rmdir /s /q "$($_.FullName)" }
           }
           Write-Host ("C: {0:N1} GB free" -f ((Get-PSDrive C).Free / 1GB))
@@ -445,7 +512,11 @@ jobs:
         shell: pwsh
         run: |
           Write-Host ("C: before: {0:N1} GB free" -f ((Get-PSDrive C).Free / 1GB))
-          foreach ($d in "C:\Android", "C:\ghcup", "C:\hostedtoolcache\windows\Java_Temurin-Hotspot_jdk", "C:\Program Files\dotnet\sdk\6*") {
+          foreach ($d in "C:\Android", "C:\ghcup", "C:\hostedtoolcache\windows\Java_Temurin-Hotspot_jdk", "C:\Program Files\dotnet\sdk\6*",
+                       "C:\hostedtoolcache\windows\go", "C:\hostedtoolcache\windows\Ruby", "C:\hostedtoolcache\windows\PyPy",
+                       "C:\hostedtoolcache\windows\CodeQL", "C:\msys64", "C:\Strawberry", "C:\Miniconda", "C:\rtools4*",
+                       "C:\Program Files\LLVM", "C:\Program Files\R", "C:\Program Files\PostgreSQL", "C:\Program Files\MongoDB",
+                       "C:\Program Files\Microsoft SQL Server", "C:\Program Files (x86)\Android") {
             Get-Item $d -ErrorAction SilentlyContinue | ForEach-Object { cmd /c rmdir /s /q "$($_.FullName)" }
           }
           Write-Host ("C: after: {0:N1} GB free" -f ((Get-PSDrive C).Free / 1GB))
@@ -791,7 +862,8 @@ jobs:
         run: |
           python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
           python -m pip install "rfdetr[train]>=1.12.1,<1.13" "onnx>=1.16"
-      - run: python scripts/fetch_models.py --require-rfdetr --require-detr
+      # --sam3-gpu: SAM 3.1 for NVIDIA GPUs too (sam3.1-onnx, 1.7 GB), which the server runs on CUDA.
+      - run: python scripts/fetch_models.py --require-rfdetr --require-detr --sam3-gpu
       - name: Python for the server (python-build-standalone, checked against its SHA-256)
         run: |
           curl -fsSL -o "$RUNNER_TEMP/python.tar.gz" "https://github.com/astral-sh/python-build-standalone/releases/download/20250409/cpython-3.12.10+20250409-x86_64-unknown-linux-gnu-install_only.tar.gz"
@@ -1018,6 +1090,11 @@ jobs:
       - uses: actions/download-artifact@v4
         if: steps.v.outputs.exists != '1'
         with:
+          name: LanePulse-SAM3-GPU-${{ steps.v.outputs.version }}
+          path: rel
+      - uses: actions/download-artifact@v4
+        if: steps.v.outputs.exists != '1'
+        with:
           name: LanePulse-training-kit-${{ steps.v.outputs.version }}
           path: kit
       - name: Split large files and publish the release
@@ -1056,7 +1133,7 @@ jobs:
               printf -- "$split_note"
               echo
             fi
-            echo "**Windows**: LanePulse-Setup-$V.exe installs LanePulse; LanePulse-Detectors-$V.exe (optional, run after it) adds the largest detector sizes; LanePulse-GPU-Training-$V.exe (optional, for a computer with an NVIDIA GPU) makes training run on the GPU."
+            echo "**Windows, everything in one install**: download LanePulse-Setup-$V.exe and, into the same folder, LanePulse-Detectors-$V.exe (the largest detector sizes) and, for a computer with an NVIDIA GPU, LanePulse-GPU-Training-$V.exe (training on the GPU) and LanePulse-SAM3-GPU-$V.exe (SAM 3.1 on the GPU). Join LanePulse-Setup with its join-*.cmd, then run only LanePulse-Setup: it adds the others it finds beside it, joining their parts itself. Each can also be run on its own after LanePulse-Setup."
             echo
             echo "SHA256SUMS lists each whole file, to check the joined file with \`sha256sum -c SHA256SUMS --ignore-missing\` (or \`certutil -hashfile <file> SHA256\` on Windows)."
           } > ../notes.md

@@ -214,6 +214,37 @@ begin
   end;
 end;
 
+// The optional parts next to this Setup (largest detectors, GPU training, SAM 3.1 for the GPU): added by
+// install-addons.ps1, so one Setup run installs everything that was downloaded. Never fails the install.
+procedure RunAddons;
+var
+  Log, Cmd: String;
+  Code: Integer;
+begin
+  Log := ExpandConstant('{app}\logs\install-addons.log');
+  DeleteFile(ExpandConstant('{app}\logs\install-addons-summary.txt'));
+  Cmd := '$env:PSModulePath=[Environment]::GetEnvironmentVariable(''PSModulePath'',''Machine''); ' +
+    '& ' + Quote(ExpandConstant('{tmp}\bundle\install-addons.ps1')) + ' -Target ' + Quote(ExpandConstant('{app}')) +
+    ' -From ' + Quote(ExpandConstant('{src}')) + ' -Version ' + Quote('{#AppVersion}') +
+    ' *>&1 | Out-File -Encoding utf8 ' + Quote(Log);
+  WizardForm.StatusLabel.Caption := 'Adding the optional parts found next to Setup (detector sizes, GPU training, SAM 3.1 for the GPU). This can take several minutes...';
+  WizardForm.ProgressGauge.Style := npbstMarquee;
+  try
+    Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -Command "' + Cmd + '"', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  finally
+    WizardForm.ProgressGauge.Style := npbstNormal;
+  end;
+end;
+
+function AddonsSummary: String;
+var
+  S: AnsiString;
+begin
+  Result := '';
+  if LoadStringFromFile(ExpandConstant('{app}\logs\install-addons-summary.txt'), S) then
+    Result := Trim(String(S));
+end;
+
 // Setup's exit code says whether LanePulse was installed (for silent installs and IT deployment tools).
 function GetCustomSetupExitCode: Integer;
 begin
@@ -227,13 +258,21 @@ begin
     if Failed then
       WizardForm.FinishedLabel.Caption := 'The installation did not finish. Details are in ' + LogPath + '.'
     else
+    begin
       WizardForm.FinishedLabel.Caption := 'LanePulse is installed.' + #13#10 + #13#10 +
         'To open it, use the LanePulse icon on the desktop or in the Start menu. It opens in your browser at ' +
         'http://127.0.0.1:8765.';
+      if AddonsSummary <> '' then
+        WizardForm.FinishedLabel.Caption := WizardForm.FinishedLabel.Caption + #13#10 + #13#10 + AddonsSummary;
+    end;
   end;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if CurStep = ssPostInstall then RunInstaller;
+  if CurStep = ssPostInstall then
+  begin
+    RunInstaller;
+    if not Failed then RunAddons;
+  end;
 end;
