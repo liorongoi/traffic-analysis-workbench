@@ -23,7 +23,9 @@ export default function App() {
   if (section === "new" && id === "full") body = <Wizard />;
   else if (section === "new") body = <QuickStart />;
   else if (section === "settings") body = <Settings section={id} />;
-  else if (section === "training") body = <Training />;
+  else if (section === "training") body = <Training dataFrom={id} />;
+  // A mission's Learning tab is gone: everything it did is on the Training page, with that mission chosen.
+  else if (section === "m" && id && sub === "learning") body = <Redirect to={`training/${id}`} />;
   // Older links: these pages now live in Settings.
   else if (section === "formats" || section === "workers") body = <Settings section={section} />;
   else if (section === "m" && id && sub === "i" && extra) body = <Investigate missionId={id} versionId={Number(extra)} />;
@@ -106,4 +108,10 @@ function Version() {
   useEffect(() => { api("/health").then((h) => setV(h.version)).catch(() => setV(null)); }, []);
   if (!v) return null;
   return <span className="build-version" title={`LanePulse version ${v}`}>v{v}</span>;
+}
+
+/** Sends an old link on to where its page lives now, replacing it in the history so Back does not bounce. */
+function Redirect({ to }: { to: string }) {
+  useEffect(() => { window.location.replace(`#/${to}`); }, [to]);
+  return null;
 }

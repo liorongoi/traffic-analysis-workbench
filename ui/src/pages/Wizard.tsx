@@ -366,7 +366,7 @@ export function GradesTable({ g }: { g: Grades }) {
         Vehicle AP50 in percent: how many of the vehicles each detector finds with a well-placed box, ranked by its confidence
         (A 80 or more, B 65, C 50, D 30, F below). {g.scenes.map((sc) => `${sc.label}: ${sc.set}.`).join(" ")} Speed on {g.machine ?? "a CPU"}{" "}
         (A up to 0.15 s per image, B 0.4 s, C 1.5 s, D 5 s, F slower); a graphics card is many times faster. Your own cameras
-        can differ: compare detectors on your reviewed images on the learning page.{g.measured ? ` Measured ${g.measured}.` : ""}
+        can differ: compare detectors on your reviewed images on the Training page.{g.measured ? ` Measured ${g.measured}.` : ""}
       </p>
     </details>
   );
@@ -391,7 +391,7 @@ export function DetectorChoice({ value, onChange, sam, disabled, legend = true, 
           <input type="checkbox" checked={p.fast === "standard"} disabled={disabled} onChange={() => onChange(toggleDetector(value, "standard"))} />
           <b>YOLOX-s</b>
           <GradeLine g={g} k="standard" />
-          <small>The standard detector: YOLOX-s, or the model promoted on the learning page. The fastest, and it can be trained on your own camera {video ? "recordings" : "images"}. Finds vehicles, and people when the mission looks for them; weak on small targets from the air and in thermal until trained.</small>
+          <small>The standard detector: YOLOX-s, or the model promoted on the Training page. The fastest, and it can be trained on your own camera {video ? "recordings" : "images"}. Finds vehicles, and people when the mission looks for them; weak on small targets from the air and in thermal until trained.</small>
         </label>
         <label className="choice">
           <input type="checkbox" checked={p.fast === "rfdetr"} disabled={disabled || (rf != null && !rf.installed)} onChange={() => onChange(toggleDetector(value, "rfdetr"))} />
@@ -484,7 +484,7 @@ export function SamInterval({ value, onChange, both, disabled }: { value: number
   );
 }
 
-/** Which model the standard detector (or RF-DETR) uses: the default one, or a model saved by name on a learning page. */
+/** Which model the standard detector (or RF-DETR) uses: the default one, or a model saved by name on the Training page. */
 export function ModelChoice({ saved, value, onChange, disabled, rfdetr = false }: {
   saved: any[]; value: string | null; onChange: (v: string | null) => void; disabled?: boolean; rfdetr?: boolean;
 }) {
@@ -493,11 +493,11 @@ export function ModelChoice({ saved, value, onChange, disabled, rfdetr = false }
   return (
     <label className="field"><span>{rfdetr ? "Model for RF-DETR" : "Model for the standard detector"}</span>
       <select value={value ?? ""} disabled={disabled} onChange={(e) => onChange(e.target.value || null)}>
-        <option value="">{rfdetr ? "The released RF-DETR (or the RF-DETR promoted on the learning page)" : "The model in production use"}</option>
+        <option value="">{rfdetr ? "The released RF-DETR (or the RF-DETR promoted on the Training page)" : "The model in production use"}</option>
         {usable.map((x) => <option key={x.id} value={x.name}>{x.name}{x.description ? ` – ${x.description}` : ""}</option>)}
       </select>
-      <small className="muted" style={{ fontSize: 12.5 }}>{usable.length ? "Saved models are frozen models kept by name on a mission's learning page, for example one trained on cars at night."
-        : "No saved models yet. Train one on a mission's learning page and save it by name to choose it here."}</small>
+      <small className="muted" style={{ fontSize: 12.5 }}>{usable.length ? "Saved models are frozen models kept by name on the Training page, for example one trained on cars at night."
+        : "No saved models yet. Train one on the Training page and save it by name to choose it here."}</small>
     </label>
   );
 }

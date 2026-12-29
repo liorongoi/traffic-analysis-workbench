@@ -2174,8 +2174,9 @@ def create_app(data_root: Path | str, detector_factory: Callable | None = None,
                     continue
                 missions.append({"id": r["id"], "name": r["name"], "input_type": r["input_type"],
                                  "vehicle_model": mc.vehicle_model, "busy": jobs.busy(r["id"])})
-        return {"workspace": ws, **({"missions": missions, "job": (lambda j: j.snapshot() if j else None)(jobs.current(m.id))}
-                                    if ws else {}),
+        # The job comes with the figures, for the Training page itself and for the mission whose data it freezes there.
+        return {"workspace": ws, "job": (lambda j: j.snapshot() if j else None)(jobs.current(m.id)),
+                **({"missions": missions} if ws else {}),
                 "in_use": in_use, "eligibility": ls.eligibility(), "datasets": ls.datasets(), "evaluations": ls.evaluations(),
                 "auto": auto, "video": m.input_type == "video",
                 "all_datasets": ls.all_datasets(), "training_runs": ls.training_runs(), "carry_over": ls.carry_over(),

@@ -304,7 +304,7 @@ export default function Player({ missionId, versionId }: { missionId: string; ve
         { action: reopen ? "reopen" : n ? "confirm_rest_and_approve" : "approve" });
       await load();
       setApproved({ kind: "ok", text: reopen ? "Reopened: only the events you reviewed teach now."
-        : `Approved${n ? `: the ${n} events not reviewed are confirmed` : ""}. Every target here now teaches the detector, and the empty road and rejected boxes teach as background. Make a new dataset version on the Learning tab to use it.` });
+        : `Approved${n ? `: the ${n} events not reviewed are confirmed` : ""}. Every target here now teaches the detector, and the empty road and rejected boxes teach as background. Freeze a new dataset version on the Training page to use it.` });
     } catch (e) { setApproved({ kind: "err", text: (e as ApiError).message }); }
     finally { setApproving(false); }
   };

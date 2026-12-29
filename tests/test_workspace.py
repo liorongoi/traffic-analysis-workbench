@@ -58,6 +58,8 @@ def test_training_page_uses_any_missions_and_belongs_to_none(tmp_path):
     assert {(d["mission_id"], d["input_type"]) for d in s["all_datasets"]} == {(a, "images"), (b, "images")}
     assert {m["id"] for m in s["missions"]} == {a, b}
     assert all(r["id"] != "training" for r in c.get("/api/missions").json()["missions"])   # never a mission
+    # Step 1 of the Training page freezes a chosen mission's data, so a mission's figures carry its job too.
+    assert c.get(f"/api/missions/{a}/learning").json()["job"]["kind"] != "teach"
     assert c.get("/api/missions/training").status_code == 404                               # nor its other pages
     assert c.post("/api/missions/training/job", headers=H1).status_code == 404
 

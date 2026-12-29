@@ -8,7 +8,7 @@ import { ScoreSlider } from "../components/ScoreSlider";
 import SearchTab from "./Search";
 import EventsTab from "./Events";
 import PlatesTab from "./Plates";
-import LearningTab, { MissionRunMode } from "./Learning";
+import { MissionRunMode } from "./Learning";
 import NightReviewTab from "./NightReview";
 import SortingTab from "./Sorting";
 import { CameraChoice, DETECTOR_LABEL, DetectorChoice, ModelChoice, ParallelChoice, SamInterval, TrackFrames, partsOf, usesSam } from "./Wizard";
@@ -59,12 +59,13 @@ export default function MissionPage({ missionId, tab, extra }: { missionId: stri
   // Sorting indoor from outdoor finds no vehicles: its own tab replaces the vehicle tabs.
   const sorting = m.config.mode === "indoor_outdoor";
   const isVideo = m.config.input_type === "video";
-  // Video: Videos (each one with its own progress), Results (the vehicles, a Find box and Export), Learning.
+  // Video: Videos (each one with its own progress), Results (the vehicles, a Find box and Export). Learning has its own
+  // Training page for any missions (dataset versions are frozen there too), so a mission has no learning tab.
   const tabs = isVideo
-    ? [["overview", "Videos"], ["events", "Results"], ...(m.config.mode === "plate_recognition" ? [["plates", "Plates"]] : []), ["learning", "Learning"]]
+    ? [["overview", "Videos"], ["events", "Results"], ...(m.config.mode === "plate_recognition" ? [["plates", "Plates"]] : [])]
     : [["overview", "Overview"], ...(m.config.mode === "object_search" ? [["search", "Search"]] : []),
       ...(m.config.mode === "plate_recognition" ? [["plates", "Plates"]] : []),
-      ["results", "Results"], ["night", "Night review"], ["views", "Camera views"], ["learning", "Learning"]];
+      ["results", "Results"], ["night", "Night review"], ["views", "Camera views"]];
   const job = m.job && ["running", "paused"].includes(m.job.state) ? m.job : null;
   const pct = job && job.total ? Math.round(100 * (job.progress ?? job.done / job.total)) : null;
   const facts = (sorting ? ["Still images", "Indoor and outdoor", m.config.iana_zone]
@@ -97,7 +98,6 @@ export default function MissionPage({ missionId, tab, extra }: { missionId: stri
       {tab === "night" && !isVideo && <NightReviewTab missionId={missionId} />}
       {tab === "views" && !isVideo && <Views missionId={missionId} />}
       {(tab === "setup" || tab === "settings") && <MissionSetup m={m} reload={load} />}
-      {tab === "learning" && <LearningTab missionId={missionId} job={m.job} reload={load} />}
       {tab === "plates" && m.config.mode === "plate_recognition" && <PlatesTab missionId={missionId} />}
       {tab === "events" && isVideo && <EventsTab missionId={missionId} extra={extra ?? null}
         find={m.config.mode !== "plate_recognition" ? <SearchTab missionId={missionId} runId={null} embedded /> : null} />}

@@ -511,7 +511,7 @@ function EventList({ missionId, recording, find }: { missionId: string; recordin
                       {r.pending ? `Confirm ${r.pending} left and approve` : "Approve recording"}</button>)}
               </td>
             </tr>))}</tbody></table>
-        <p className="muted" style={{ marginBottom: 0 }}>Reviewed events teach the vehicle detector on the Learning tab. Approving a
+        <p className="muted" style={{ marginBottom: 0 }}>Reviewed events teach the vehicle detector on the Training page. Approving a
           recording also says that nothing was missed, so the empty road and the rejected detections in its frames are learnt
           as background, as approving a still image does.</p>
       </details>
