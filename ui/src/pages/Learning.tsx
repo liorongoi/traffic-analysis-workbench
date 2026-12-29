@@ -58,7 +58,7 @@ function DatasetPicker({ s, missionId, value, onChange, split = "train", label =
       <button aria-haspopup="listbox" aria-expanded={open} onClick={() => setOpen(!open)} title={value.map((r) => dsLabel(s, missionId, r)).join("\n")}>
         {summary} <span aria-hidden>▾</span></button>
       {open && <div className="dspick-menu" role="listbox" aria-multiselectable aria-label={label}>
-        {groups.length === 0 && <div className="muted" style={{ padding: 6 }}>No dataset versions yet. Freeze one on a mission's Learning tab.</div>}
+        {groups.length === 0 && <div className="muted" style={{ padding: 6 }}>No dataset versions yet. Freeze one in step 1, Prepare the data.</div>}
         {groups.map(([mid, g]) => <div key={mid}>
           <h4>{g.name}</h4>
           {g.items.map((d) => {
@@ -158,22 +158,21 @@ const BLOCK_DAYS: [number, string][] = [[1, "1 day"], [2, "2 days"], [3, "3 days
 const TEACHERS: [string, string][] = [["none", "Your reviews only"], ["sam3", "Your reviews, and SAM 3.1 on everything else"]];
 const EPOCHS = [5, 10, 20, 30, 50, 75, 100, 150, 200, 300];
 
-export default function LearningTab({ missionId, job, reload }: { missionId: string; job: any; reload: () => void }) {
+export default function LearningTab({ missionId, job, reload, dataFrom }: { missionId: string; job: any; reload: () => void; dataFrom?: string }) {
   const [s, setS] = useState<any>(null);
   const [msg, setMsg] = useState<{ kind: string; text: string } | null>(null);
-  const [name, setName] = useState(`Version of ${today()}`);
-  const [ratios, setRatios] = useState("70/15/15");
-  const [blockDays, setBlockDays] = useState(1);
-  const [teacher, setTeacher] = useState("none");
   const [evalRefs, setEvalRefs] = useState<Ref[] | null>(null);
   const [evalSplit, setEvalSplit] = useState("test");
   const [evalModel, setEvalModel] = useState("");
   const [open, setOpen] = useState<number | null>(null);
   const [cmp, setCmp] = useState<{ cur: number | null; prev: number | null }>({ cur: null, prev: null });
-  const [step, setStep] = useState<number | null>(null);   // null: the first step not done yet
+  const [step, setStep] = useState<number | null>(dataFrom ? 0 : null);   // null: the first step not done yet
+  // The mission whose data is frozen in step 1. Freezing stays a mission's own data; the Training page only chooses it.
+  const [dataMission, setDataMission] = useState<string>(dataFrom ?? "");
 
   const load = useCallback(async () => setS(await api(`/missions/${missionId}/learning`)), [missionId]);
   useEffect(() => { load(); }, [load]);
+  useEffect(() => { if (dataFrom) { setDataMission(dataFrom); setStep(0); } }, [dataFrom]);
   // The Training page (no mission) gets its own job with the page's figures; a mission's comes from the mission page.
   if (s?.workspace) job = s.job;
   const wsActive = !!s?.workspace && !!s.job && ["running", "paused"].includes(s.job.state);
@@ -193,15 +192,6 @@ export default function LearningTab({ missionId, job, reload }: { missionId: str
   }, [training, checking, load]);
   const trainState = tj?.state;
   useEffect(() => { if (trainState && !["running", "paused"].includes(trainState)) reload(); }, [trainState, reload]);
-  const teaching = job?.kind === "teach" && ["running", "paused"].includes(job.state);
-  useEffect(() => {
-    if (job?.kind !== "teach" || teaching) return;
-    load();
-    setMsg((m) => (m?.text.startsWith("SAM 3.1 is labelling") ? (job.state === "finished"
-      ? { kind: "ok", text: job.result?.dataset ? `Dataset version “${job.result.dataset.name}” frozen: ${job.result.dataset.stats.images} images or frames, ${job.result.dataset.stats.teacher?.samples ?? 0} of them labelled by SAM 3.1.`
-        : `SAM 3.1 labelled ${job.result?.labelled ?? 0} images or frames.` }
-      : { kind: "err", text: `Labelling ${job.state}${job.error ? `: ${job.error}` : ""}.` }) : m));
-  }, [job?.state, job?.kind, teaching, load]);
   const evaluating = job?.kind === "evaluate" && ["running", "paused"].includes(job.state);
   useEffect(() => {
     if (job?.kind !== "evaluate" || evaluating) return;
@@ -217,124 +207,52 @@ export default function LearningTab({ missionId, job, reload }: { missionId: str
   };
 
   if (!s) return <div className="muted">Loading…</div>;
-  const e = s.eligibility;
   const prod = s.production;
-  const ws = !!s.workspace;
-  const done = [(ws ? s.all_datasets : s.datasets).length > 0, (s.training_runs?.length ?? 0) > 0, s.evaluations.some((x: any) => x.state === "completed")];
+  const done = [s.all_datasets.length > 0, (s.training_runs?.length ?? 0) > 0, s.evaluations.some((x: any) => x.state === "completed")];
   const firstOpen = done.findIndex((d) => !d);
-  const cur = step ?? (ws ? 1 : firstOpen < 0 ? 2 : firstOpen);
+  const cur = step ?? (firstOpen < 0 ? 2 : firstOpen);
   const eRefs = evalRefs ?? defaultRefs(s, missionId);
   const savedByPack = new Map<string, any>((s.saved_models as any[]).map((x) => [`${x.model_name}/${x.model_version}`, x]));
   const modelLabel = (md: any) => { const sv = savedByPack.get(`${md?.name}/${md?.version}`); return sv ? `${sv.name} (${md.name} ${md.version})` : `${md?.name ?? "?"} ${md?.version ?? ""}`; };
   const dataLabel = (ev: any) => (ev.sources as Ref[]).map((r) => dsLabel(s, missionId, r)).join(" + ");
+  const missions: any[] = s.missions ?? [];
   return (
     <div className="grid" style={{ gap: 10 }}>
-      {ws ? <div className="runmode-line">
-        <span>Still images and video together, from as many missions as you like. Dataset versions are frozen on each mission's
-          Learning tab; nothing here changes a mission until you choose it.</span>
-      </div> : <div className="runmode-line">
-        <span><b>{s.auto?.run_mode === "auto" ? "Full auto" : "Manual decisions"}</b>
-          {s.auto?.run_mode === "auto" ? <> · {s.auto.new_reviews} of {s.auto.auto_min_reviews} new decisions toward the next round</> : " · nothing trains or changes model by itself"}</span>
-        <a href={`#/m/${missionId}/setup`}>Change in mission setup</a>
-      </div>}
+      <div className="runmode-line">
+        <span>Still images and video together, from as many missions as you like. Nothing here changes a mission until you
+          choose it. Each mission's run mode (manual or full auto) is in its setup.</span>
+      </div>
       {/* Three steps in the order they are done (Nielsen #5: a later step says what it needs first, instead of a
           button that fails). Each tab shows only its own panels, so the page no longer scrolls through eight. */}
-      <ol className={`learn-steps${ws ? " two" : ""}`} role="tablist" aria-label="Learning steps">
-        {STEPS.map(([title, hint], i) => (ws && i === 0) ? null : (
+      <ol className="learn-steps" role="tablist" aria-label="Learning steps">
+        {STEPS.map(([title, hint], i) => (
           <li key={title} role="presentation">
             <button role="tab" aria-selected={cur === i} className={`${cur === i ? "on" : ""}${done[i] ? " done" : ""}`} onClick={() => setStep(i)}>
-              <span className="n" aria-hidden="true">{done[i] ? "✓" : ws ? i : i + 1}</span>
+              <span className="n" aria-hidden="true">{done[i] ? "✓" : i + 1}</span>
               <span><b>{title}</b><small>{hint}</small></span>
             </button>
           </li>))}
       </ol>
       {msg && <div className={`msg ${msg.kind}`}>{msg.text}</div>}
       <LearnJobBar job={job} missionId={missionId} after={() => { load(); reload(); }} />
-      {ws && s.all_datasets.length === 0 && <div className="msg warn">No mission has a dataset version yet. Freeze one on a mission's Learning tab first.</div>}
-      {!ws && cur > 0 && s.datasets.length === 0 && <div className="msg warn">Freeze a dataset version in step 1 first: training and
-        comparing use one. <button className="linkish" onClick={() => setStep(0)}>Go to step 1</button></div>}
+      {cur > 0 && s.all_datasets.length === 0 && <div className="msg warn">No mission has a dataset version yet: training and
+        comparing use one. <button className="linkish" onClick={() => setStep(0)}>Freeze one in step 1</button></div>}
       {cur === 0 && <>
-      {s.video ? (
-      <div className="card">
-        <h2 style={{ marginTop: 0 }}>Recordings that can teach a model</h2>
-        <div className="grid cols-4">
-          <div className="card stat"><div className="n">{e.recordings.full}</div><div className="l">Approved: full labels and background</div></div>
-          <div className="card stat"><div className="n">{e.recordings.partial}</div><div className="l">Some events reviewed: those events only</div></div>
-          <div className="card stat"><div className="n">{e.recordings.none}</div><div className="l">Not reviewed: only with SAM 3.1 below</div></div>
-          <div className="card stat"><div className="n">{e.taught?.sam3?.samples ?? 0}</div><div className="l">Frames SAM 3.1 has labelled ({e.taught?.sam3?.untaught ?? 0} recordings not yet)</div></div>
+        <div className="card">
+          <div className="row">
+            <label>Mission
+              <select value={dataMission} onChange={(ev) => setDataMission(ev.target.value)} style={{ minWidth: 260 }}>
+                <option value="">Choose the mission whose reviews to freeze…</option>
+                {missions.map((x) => <option key={x.id} value={x.id}>{x.name} ({x.input_type === "video" ? "video" : "still images"})</option>)}
+              </select>
+            </label>
+            <span className="muted">A dataset version freezes one mission's reviewed images or recordings. Train on versions of
+              several missions together in step 2.</span>
+          </div>
+          {missions.length === 0 && <p className="muted" style={{ marginBottom: 0 }}>There are no missions with vehicles to learn from yet.</p>}
         </div>
-        <p className="muted" style={{ marginBottom: 0 }}>
-          Each reviewed event gives its best frame and up to four more along its track. An approved recording (Events tab) also
-          gives a frame every 5 seconds, and there the empty road and the rejected detections count as “nothing here”. People
-          are learnt too; classes only SAM 3.1 finds are left out. Frames of one camera view and day always stay on one side
-          of the train/test split.
-        </p>
-      </div>) : (
-      <div className="card">
-        <h2 style={{ marginTop: 0 }}>Images that can teach a model</h2>
-        <div className="grid cols-4">
-          <div className="card stat"><div className="n">{e.images.full}</div><div className="l">Approved one by one: full labels</div></div>
-          <div className="card stat"><div className="n">{e.images.partial}</div><div className="l">Corrected, not approved: corrected objects only</div></div>
-          <div className="card stat"><div className="n">{e.images.bulk + e.images.none}</div><div className="l">Bulk approved or not reviewed: only with SAM 3.1 below</div></div>
-          <div className="card stat"><div className="n">{e.taught?.sam3?.samples ?? 0}</div><div className="l">Labelled by SAM 3.1 ({e.taught?.sam3?.untaught ?? 0} not yet)</div></div>
-        </div>
-        <p className="muted" style={{ marginBottom: 0 }}>
-          Approving an image on the investigation screen says every vehicle inside the included regions is marked, so the
-          rest of the road there counts as “no vehicle”. Where you only corrected some objects, only those are used and the
-          rest of the image is ignored. Unresolved night candidates are never counted as background.
-        </p>
-      </div>)}
-
-      <div className="card">
-        <h2 style={{ marginTop: 0 }}>Dataset versions</h2>
-        <div className="row">
-          <label>Version name
-            <NamePick label="Version name" value={name} onChange={setName}
-              suggestions={[`Version of ${today()}`, `${thisMonth()}, day`, `${thisMonth()}, night`, `${thisMonth()}, day and night`, `Version ${s.datasets.length + 1}`]} />
-          </label>
-          <label>Train/validation/test %
-            <Choice label="Train/validation/test %" value={ratios} onChange={setRatios} options={RATIOS} />
-          </label>
-          <label>Date block
-            <Choice label="Date block (days)" value={blockDays} onChange={setBlockDays} options={BLOCK_DAYS} />
-          </label>
-          <label>Labels from
-            <Choice label="Labels from" value={teacher} onChange={setTeacher} options={TEACHERS} />
-          </label>
-          <button className="primary" disabled={!name.trim() || (e.eligible === 0 && teacher === "none") || teaching} onClick={() => act(() => {
-            const r = ratios.split("/").map((x) => Number(x) / 100);
-            return post(`/missions/${missionId}/learning/datasets`, { name, ratios: r, block_days: blockDays, teacher });
-          }, (r) => { setName(`Version of ${today()}`); return r.teaching ? "SAM 3.1 is labelling what nobody reviewed. The version is frozen when it ends."
-            : `Dataset version “${r.name}” frozen: ${r.stats.images} ${r.stats.frames ? "frames" : "images"} in ${r.stats.groups} groups.`; })}>Freeze a new version</button>
-          {teaching && <span className="muted">{job.stage}: {job.done} of {job.total || "?"}…</span>}
-        </div>
-        {teacher === "sam3" && <p className="muted">SAM 3.1 labels every {s.video ? "recording you did not approve (a frame every 3 seconds)" : "image you did not approve one by one"},
-          once; later versions reuse its labels. Wherever you confirmed, corrected, removed or rejected something, your decision
-          wins over SAM's. Boxes SAM is unsure of are left out rather than taught as empty road. Its labels go to training and
-          validation only: the test set stays your own reviews, so a model is always judged against you.
-          {e.eligible === 0 && " With no reviews at all there is no test set, so a model can be trained but not judged; approve a few to fix that."}</p>}
-        <p className="muted">Images are split by camera view and date block, so frames of one view on one day never sit on both
-          sides. Groups that were once in a test set stay in test in every later version.</p>
-        {s.datasets.length === 0 ? <div className="muted">No dataset versions yet.</div> : (
-          <table className="t">
-            <thead><tr><th>#</th><th>Name</th><th>Images</th><th>Train</th><th>Validation</th><th>Test</th><th>Duplicates dropped</th><th>By</th><th>Created (UTC)</th><th></th></tr></thead>
-            <tbody>{s.datasets.map((d: any) => {
-              const sp = d.stats.splits ?? {};
-              const cell = (k: string) => sp[k] ? `${sp[k].images} img · ${sp[k].objects} obj · ${sp[k].groups} grp${sp[k].sam ? ` · ${sp[k].sam} by SAM` : ""}` : "–";
-              return (
-                <tr key={d.id}>
-                  <td>{d.id}</td><td className="bidi">{d.name}</td><td>{d.stats.images}</td>
-                  <td>{cell("train")}</td><td>{cell("val")}</td><td>{cell("test")}</td><td>{d.stats.duplicates_dropped}</td>
-                  <td>{d.author}</td><td className="mono">{d.created_at}</td>
-                  <td><button onClick={() => act(() => post(`/missions/${missionId}/learning/datasets/${d.id}/export`),
-                    (r) => `Exported to ${r.folder}`)} title="A copy of the images and labels, for training on another computer with trafficwb-train">Export</button></td>
-                </tr>);
-            })}</tbody>
-          </table>)}
-      </div>
-
+        {dataMission && <MissionData key={dataMission} missionId={dataMission} after={load} />}
       </>}
-
       {cur === 1 && <>
       <TrainCard missionId={missionId} s={s} act={act} />
       <RoundsCard s={s} missionId={missionId} act={act} modelLabel={modelLabel} dataLabel={(r: Ref[]) => r.map((x) => dsLabel(s, missionId, x)).join(" + ")} />
@@ -422,6 +340,151 @@ export default function LearningTab({ missionId, job, reload }: { missionId: str
         <table className="t wrap"><tbody>{s.adapters.map((a: any) => <tr key={a.algorithm}><td>{a.algorithm}</td><td>{a.adapter}</td><td>{a.status.replace("_", " ")}</td></tr>)}</tbody></table>
       </details>
     </div>
+  );
+}
+
+/** Step 1 of the Training page for one mission: what its reviews can teach, and freezing, labelling and exporting
+ *  its dataset versions. A version always belongs to its mission (the images are reviewed there); training rounds and
+ *  evaluations that were made on the mission itself before the Training page existed are shown here too. */
+function MissionData({ missionId, after }: { missionId: string; after: () => void }) {
+  const [s, setS] = useState<any>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [msg, setMsg] = useState<{ kind: string; text: string } | null>(null);
+  const [name, setName] = useState(`Version of ${today()}`);
+  const [ratios, setRatios] = useState("70/15/15");
+  const [blockDays, setBlockDays] = useState(1);
+  const [teacher, setTeacher] = useState("none");
+  const load = useCallback(async () => {
+    try { setS(await api(`/missions/${missionId}/learning`)); setErr(null); } catch (e) { setErr((e as ApiError).message); }
+  }, [missionId]);
+  useEffect(() => { load(); }, [load]);
+  const job = s?.job;
+  const busy = !!job && ["running", "paused"].includes(job.state);
+  const teaching = busy && job.kind === "teach";
+  useEffect(() => {
+    if (!busy) return;
+    const t = setInterval(() => { load(); }, 1500);
+    return () => clearInterval(t);
+  }, [busy, load]);
+  // When SAM 3.1 labelling ends, say what was frozen (or why not).
+  useEffect(() => {
+    if (job?.kind !== "teach" || teaching) return;
+    after();
+    setMsg((m) => (m?.text.startsWith("SAM 3.1 is labelling") ? (job.state === "finished"
+      ? { kind: "ok", text: job.result?.dataset ? `Dataset version “${job.result.dataset.name}” frozen: ${job.result.dataset.stats.images} images or frames, ${job.result.dataset.stats.teacher?.samples ?? 0} of them labelled by SAM 3.1.`
+        : `SAM 3.1 labelled ${job.result?.labelled ?? 0} images or frames.` }
+      : { kind: "err", text: `Labelling ${job.state}${job.error ? `: ${job.error}` : ""}.` }) : m));
+  }, [job?.state, job?.kind, teaching]);  // eslint-disable-line react-hooks/exhaustive-deps
+  const act: Act = async (fn, ok) => {
+    setMsg(null);
+    try { const r = await fn(); if (ok) setMsg({ kind: "ok", text: ok(r) }); await load(); after(); }
+    catch (e) { setMsg({ kind: "err", text: (e as ApiError).message }); }
+  };
+  if (err) return <div className="msg err">{err}</div>;
+  if (!s) return <div className="muted">Loading…</div>;
+  const e = s.eligibility;
+  const savedByPack = new Map<string, any>((s.saved_models as any[]).map((x) => [`${x.model_name}/${x.model_version}`, x]));
+  const modelLabel = (md: any) => { const sv = savedByPack.get(`${md?.name}/${md?.version}`); return sv ? `${sv.name} (${md.name} ${md.version})` : `${md?.name ?? "?"} ${md?.version ?? ""}`; };
+  const dataLabel = (r: Ref[]) => r.map((x) => dsLabel(s, missionId, x)).join(" + ");
+  const evals: any[] = s.evaluations ?? [];
+  return (
+    <>
+      {msg && <div className={`msg ${msg.kind}`}>{msg.text}</div>}
+      <LearnJobBar job={job} missionId={missionId} after={load} />
+      {busy && job.kind !== "teach" && <div className="msg warn">This mission is busy ({job.kind === "evaluate" ? "evaluating" : job.stage ?? "processing"}).
+        A dataset version can be frozen when it ends.</div>}
+      {s.video ? (
+      <div className="card">
+        <h2 style={{ marginTop: 0 }}>Recordings that can teach a model</h2>
+        <div className="grid cols-4">
+          <div className="card stat"><div className="n">{e.recordings.full}</div><div className="l">Approved: full labels and background</div></div>
+          <div className="card stat"><div className="n">{e.recordings.partial}</div><div className="l">Some events reviewed: those events only</div></div>
+          <div className="card stat"><div className="n">{e.recordings.none}</div><div className="l">Not reviewed: only with SAM 3.1 below</div></div>
+          <div className="card stat"><div className="n">{e.taught?.sam3?.samples ?? 0}</div><div className="l">Frames SAM 3.1 has labelled ({e.taught?.sam3?.untaught ?? 0} recordings not yet)</div></div>
+        </div>
+        <p className="muted" style={{ marginBottom: 0 }}>
+          Each reviewed event gives its best frame and up to four more along its track. An approved recording (Results tab) also
+          gives a frame every 5 seconds, and there the empty road and the rejected detections count as “nothing here”. People
+          are learnt too; classes only SAM 3.1 finds are left out. Frames of one camera view and day always stay on one side
+          of the train/test split.
+        </p>
+      </div>) : (
+      <div className="card">
+        <h2 style={{ marginTop: 0 }}>Images that can teach a model</h2>
+        <div className="grid cols-4">
+          <div className="card stat"><div className="n">{e.images.full}</div><div className="l">Approved one by one: full labels</div></div>
+          <div className="card stat"><div className="n">{e.images.partial}</div><div className="l">Corrected, not approved: corrected objects only</div></div>
+          <div className="card stat"><div className="n">{e.images.bulk + e.images.none}</div><div className="l">Bulk approved or not reviewed: only with SAM 3.1 below</div></div>
+          <div className="card stat"><div className="n">{e.taught?.sam3?.samples ?? 0}</div><div className="l">Labelled by SAM 3.1 ({e.taught?.sam3?.untaught ?? 0} not yet)</div></div>
+        </div>
+        <p className="muted" style={{ marginBottom: 0 }}>
+          Approving an image on the investigation screen says every vehicle inside the included regions is marked, so the
+          rest of the road there counts as “no vehicle”. Where you only corrected some objects, only those are used and the
+          rest of the image is ignored. Unresolved night candidates are never counted as background.
+        </p>
+      </div>)}
+
+      <div className="card">
+        <h2 style={{ marginTop: 0 }}>Dataset versions of this mission</h2>
+        <div className="row">
+          <label>Version name
+            <NamePick label="Version name" value={name} onChange={setName}
+              suggestions={[`Version of ${today()}`, `${thisMonth()}, day`, `${thisMonth()}, night`, `${thisMonth()}, day and night`, `Version ${s.datasets.length + 1}`]} />
+          </label>
+          <label>Train/validation/test %
+            <Choice label="Train/validation/test %" value={ratios} onChange={setRatios} options={RATIOS} />
+          </label>
+          <label>Date block
+            <Choice label="Date block (days)" value={blockDays} onChange={setBlockDays} options={BLOCK_DAYS} />
+          </label>
+          <label>Labels from
+            <Choice label="Labels from" value={teacher} onChange={setTeacher} options={TEACHERS} />
+          </label>
+          <button className="primary" disabled={!name.trim() || (e.eligible === 0 && teacher === "none") || busy} onClick={() => act(() => {
+            const r = ratios.split("/").map((x) => Number(x) / 100);
+            return post(`/missions/${missionId}/learning/datasets`, { name, ratios: r, block_days: blockDays, teacher });
+          }, (r) => { setName(`Version of ${today()}`); return r.teaching ? "SAM 3.1 is labelling what nobody reviewed. The version is frozen when it ends."
+            : `Dataset version “${r.name}” frozen: ${r.stats.images} ${r.stats.frames ? "frames" : "images"} in ${r.stats.groups} groups.`; })}>Freeze a new version</button>
+        </div>
+        {teacher === "sam3" && <p className="muted">SAM 3.1 labels every {s.video ? "recording you did not approve (a frame every 3 seconds)" : "image you did not approve one by one"},
+          once; later versions reuse its labels. Wherever you confirmed, corrected, removed or rejected something, your decision
+          wins over SAM's. Boxes SAM is unsure of are left out rather than taught as empty road. Its labels go to training and
+          validation only: the test set stays your own reviews, so a model is always judged against you.
+          {e.eligible === 0 && " With no reviews at all there is no test set, so a model can be trained but not judged; approve a few to fix that."}</p>}
+        <p className="muted">Images are split by camera view and date block, so frames of one view on one day never sit on both
+          sides. Groups that were once in a test set stay in test in every later version.</p>
+        {s.datasets.length === 0 ? <div className="muted">No dataset versions yet.</div> : (
+          <table className="t">
+            <thead><tr><th>#</th><th>Name</th><th>Images</th><th>Train</th><th>Validation</th><th>Test</th><th>Duplicates dropped</th><th>By</th><th>Created (UTC)</th><th></th></tr></thead>
+            <tbody>{s.datasets.map((d: any) => {
+              const sp = d.stats.splits ?? {};
+              const cell = (k: string) => sp[k] ? `${sp[k].images} img · ${sp[k].objects} obj · ${sp[k].groups} grp${sp[k].sam ? ` · ${sp[k].sam} by SAM` : ""}` : "–";
+              return (
+                <tr key={d.id}>
+                  <td>{d.id}</td><td className="bidi">{d.name}</td><td>{d.stats.images}</td>
+                  <td>{cell("train")}</td><td>{cell("val")}</td><td>{cell("test")}</td><td>{d.stats.duplicates_dropped}</td>
+                  <td>{d.author}</td><td className="mono">{d.created_at}</td>
+                  <td><button onClick={() => act(() => post(`/missions/${missionId}/learning/datasets/${d.id}/export`),
+                    (r) => `Exported to ${r.folder}`)} title="A copy of the images and labels, for training on another computer with trafficwb-train">Export</button></td>
+                </tr>);
+            })}</tbody>
+          </table>)}
+      </div>
+
+      {/* Rounds and evaluations made on this mission before training had its own page (and full-auto rounds, which run
+          inside the mission): kept visible here, with Save model and the advice as before. */}
+      {(s.training_runs?.length ?? 0) > 0 && <RoundsCard s={s} missionId={missionId} act={act} modelLabel={modelLabel} dataLabel={dataLabel} />}
+      {evals.length > 0 && <details className="card">
+        <summary>Evaluations made in this mission ({evals.length})</summary>
+        <table className="t" style={{ marginTop: 8 }}>
+          <thead><tr><th>#</th><th>Data</th><th>Split</th><th>Model</th><th>State</th><th>Precision</th><th>Recall</th><th>F1</th><th>AP50</th><th>Count error</th></tr></thead>
+          <tbody>{evals.map((ev: any) => { const o = ev.report?.overall; return (
+            <tr key={ev.id}><td>{ev.id}</td><td className="bidi" style={{ maxWidth: 220, whiteSpace: "normal" }}>{dataLabel(ev.sources)}</td><td>{ev.split}</td>
+              <td className="bidi">{modelLabel(ev.model?.model ?? {})}</td><td>{ev.state}{ev.error ? `: ${ev.error}` : ""}</td>
+              <td>{pct(o?.precision)}</td><td>{pct(o?.recall)}</td><td>{pct(o?.f1)}</td><td>{pct(o?.ap50)}</td><td>{num(o?.count_mae)}</td></tr>); })}</tbody>
+        </table>
+      </details>}
+    </>
   );
 }
 
