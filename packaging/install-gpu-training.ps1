@@ -4,7 +4,7 @@
 # update keeps training on the GPU. By hand, from the unpacked folder:
 #   powershell -ExecutionPolicy Bypass -File install-gpu-training.ps1 -Target C:\TrafficWorkbench
 #   powershell -ExecutionPolicy Bypass -File install-gpu-training.ps1 -Target C:\TrafficWorkbench -Uninstall
-# What it carries: wheels\torch-*.whl and torchvision-*.whl (CUDA builds), gpu.json (their versions and the oldest NVIDIA
+# What it carries: wheels\ (torch and torchvision CUDA builds and the wheels they depend on, NVIDIA's CUDA libraries), gpu.json (their versions and the oldest NVIDIA
 # driver they run on) and SHA256SUMS. They are kept in <Target>\gpu-training. Nothing is downloaded.
 # The CUDA build is kept only when PyTorch then really sees the GPU; otherwise the processor-only build is put back and
 # the reason is given (-Force keeps it anyway: for checking the install on a computer without a GPU).
@@ -143,8 +143,10 @@ if (-not $Reapply) {
 }
 
 Write-Host "Installing PyTorch $($info.torch) (NVIDIA CUDA $($info.cuda)) into $venv, a few minutes..."
-$wh = @(Get-ChildItem (Join-Path $Kept "wheels") -Filter *.whl | ForEach-Object { $_.FullName })
-$r = Invoke-Py $py (@("-m", "pip", "install", "--no-index", "--no-deps", "--no-cache-dir", "--force-reinstall") + $wh)
+# The CUDA build replaces the processor one (its version differs: "+cu..."); the libraries it needs (NVIDIA's CUDA
+# wheels and the rest) are added from the same folder, or from LanePulse's own wheelhouse; what is already installed stays.
+$r = Invoke-Py $py @("-m", "pip", "install", "--no-index", "--no-cache-dir", "--find-links", (Join-Path $Kept "wheels"),
+  "--find-links", $Wheels, "torch==$($info.torch)", "torchvision==$($info.torchvision)")
 $r.out | ForEach-Object { Write-Host $_ }
 if ($r.code -ne 0) {
   Restore-Cpu $py $base

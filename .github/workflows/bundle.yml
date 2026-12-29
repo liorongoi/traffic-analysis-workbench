@@ -427,6 +427,14 @@ jobs:
           }
           if (-not $got) { throw "No CUDA build of PyTorch $t / torchvision $tv for Windows (tried $($cus -join ', '))" }
           if (-not $min.ContainsKey($got)) { $min[$got] = "580.88" }     # CUDA 13.x
+          # Newer CUDA builds of PyTorch take the CUDA libraries from NVIDIA's own wheels (nvidia-cublas and the rest) instead
+          # of carrying them: fetch everything they depend on too. Installing then adds only what LanePulse lacks.
+          Get-ChildItem "$gpu\wheels" | Remove-Item -Force
+          python -m pip download --only-binary=:all: --platform win_amd64 --python-version 3.12 --implementation cp `
+            -d "$gpu\wheels" --index-url "https://download.pytorch.org/whl/$got" --extra-index-url https://pypi.org/simple `
+            "torch==$t+$got" "torchvision==$tv+$got"
+          if ($LASTEXITCODE -ne 0) { throw "The libraries PyTorch $t+$got depends on could not be fetched" }
+          Get-ChildItem "$gpu\wheels" | Format-Table Name, Length
           $cuda = "$($got.Substring(2, 2)).$($got.Substring(4))"
           @{ torch = "$t+$got"; torchvision = "$tv+$got"; cuda = $cuda; min_driver = $min[$got] } | ConvertTo-Json | Set-Content -Encoding ascii "$gpu\gpu.json"
           Get-Content "$gpu\gpu.json"
