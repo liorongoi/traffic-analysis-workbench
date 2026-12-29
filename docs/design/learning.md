@@ -45,7 +45,7 @@ Unresolved night candidates in a fully reviewed image become "ignore" areas: a d
 
 - **Manual decisions** (default): the operator freezes dataset versions, trains, compares and chooses the model, as below.
 - **Full auto**: a loop checks every two minutes and after each review decision. Once a set number of new review decisions (20 by default: image approvals, object corrections, night candidate decisions, video event decisions and recording approvals, counted since the newest dataset version) has built up, and nothing else is processing or training, it freezes a dataset version, trains the model this mission uses (or the released YOLOX-s) for a set number of epochs (30) with the data of rounds that did not improve, and evaluates both on the same test images. The mission switches to the new model, saved by name, **only if it did better** (F1, then AP); otherwise it keeps its model. The production model of other missions never changes by itself.
-- Every step is logged with its reason (waiting, round started, adopted, kept, skipped, failed) on the Learning tab; switching back is choosing the earlier model under Saved models.
+- Every step is logged with its reason (waiting, round started, adopted, kept, skipped, failed) in the mission setup (Run mode, "What the automatic loop did"), and its rounds are listed on the Training page under that mission in step 1; switching back is choosing the earlier model under Saved models.
 
 ## Dataset versions
 
