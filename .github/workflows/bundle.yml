@@ -101,6 +101,7 @@ jobs:
           Get-ChildItem $crt.FullName | Format-Table Name, Length
           "dir=$($crt.FullName)" >> $env:GITHUB_OUTPUT
       - name: The newest PyTorch that also has a Windows CUDA build (the GPU training installer carries that same version)
+        id: torchpin
         shell: pwsh
         run: |
           # PyPI's newest PyTorch can be ahead of its CUDA builds on download.pytorch.org (2.16.0 had none yet), and the
@@ -116,8 +117,10 @@ jobs:
           if (-not $best) { throw "No Windows CUDA build of PyTorch (CUDA 12.8 or later) found on download.pytorch.org" }
           Write-Host "PyTorch for the bundle: $best"
           "torch==$best" | Set-Content -Encoding ascii "$env:RUNNER_TEMP\torch-constraint.txt"
-          "PIP_CONSTRAINT=$env:RUNNER_TEMP\torch-constraint.txt" >> $env:GITHUB_ENV
-      - run: python scripts/make_bundle.py --platform win_amd64 --python 3.12 --ort auto --out dist --with-training --python-runtime "${{ runner.temp }}\pbs\python" --vc-runtime "${{ steps.vc.outputs.dir }}"
+      # Only for the bundle's own downloads: the install tests below also install earlier builds with their own PyTorch.
+      - env:
+          PIP_CONSTRAINT: ${{ runner.temp }}\torch-constraint.txt
+        run: python scripts/make_bundle.py --platform win_amd64 --python 3.12 --ort auto --out dist --with-training --python-runtime "${{ runner.temp }}\pbs\python" --vc-runtime "${{ steps.vc.outputs.dir }}"
       - name: PyTorch in the bundle (the GPU training installer carries the CUDA build of the same version)
         id: torchv
         shell: pwsh
