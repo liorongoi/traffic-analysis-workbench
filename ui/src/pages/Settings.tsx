@@ -283,6 +283,7 @@ function SizesCard() {
       <p style={{ marginTop: 0 }}>This computer: {hw.cpu_threads} processor threads, {hw.memory_gb ?? "?"} GB memory
         {gpus ? `, ${gpus}` : hw.apple_silicon ? ", Apple GPU" : ", no NVIDIA GPU"}. Detection runs on <b>{h.run_on}</b>;
         training on <b>{h.train_on}</b>. Larger sizes find more but are slower.</p>
+      {h.train_note && <div className="msg err">{h.train_note}</div>}
       <div className="tablewrap"><table className="t">
         <thead><tr><th>Detector</th><th>Size for detection</th><th>Recommended for training</th><th>Installed</th></tr></thead>
         <tbody>{Object.entries(h.families).map(([f, d]: [string, any]) => (

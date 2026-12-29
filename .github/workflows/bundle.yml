@@ -22,6 +22,10 @@ jobs:
   bundle:
     runs-on: windows-latest
     timeout-minutes: 75
+    outputs:
+      version: ${{ steps.py.outputs.version }}
+      torch: ${{ steps.torchv.outputs.torch }}
+      torchvision: ${{ steps.torchv.outputs.torchvision }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -82,6 +86,18 @@ jobs:
           Get-ChildItem $crt.FullName | Format-Table Name, Length
           "dir=$($crt.FullName)" >> $env:GITHUB_OUTPUT
       - run: python scripts/make_bundle.py --platform win_amd64 --python 3.12 --ort auto --out dist --with-training --python-runtime "${{ runner.temp }}\pbs\python" --vc-runtime "${{ steps.vc.outputs.dir }}"
+      - name: PyTorch in the bundle (the GPU training installer carries the CUDA build of the same version)
+        id: torchv
+        shell: pwsh
+        run: |
+          $b = Get-ChildItem dist -Directory | Select-Object -First 1
+          $w = (Get-Content "$($b.FullName)\bundle.json" -Raw | ConvertFrom-Json).wheels
+          $t = @($w | ForEach-Object { if ($_ -match '^torch-([0-9][0-9.]*)') { $Matches[1] } } | Sort-Object -Unique)
+          $tv = @($w | ForEach-Object { if ($_ -match '^torchvision-([0-9][0-9.]*)') { $Matches[1] } } | Sort-Object -Unique)
+          if ($t.Count -ne 1 -or $tv.Count -ne 1) { throw "Expected one PyTorch and one torchvision version in the bundle: $($w -join ', ')" }
+          Write-Host "PyTorch $($t[0]), torchvision $($tv[0])"
+          "torch=$($t[0])" >> $env:GITHUB_OUTPUT
+          "torchvision=$($tv[0])" >> $env:GITHUB_OUTPUT
       - name: Add the Python installer (per-user install, no administrator rights)
         id: py
         shell: pwsh
@@ -263,6 +279,122 @@ jobs:
         with:
           name: LanePulse-Setup-${{ steps.py.outputs.version }}
           path: setup/*.exe
+          compression-level: 0
+          retention-days: 90
+
+  gpu-training:
+    # LanePulse-GPU-Training-<version>.exe: the CUDA build of the bundle's PyTorch, so an installed LanePulse trains on
+    # an NVIDIA GPU (LanePulse-Setup carries the processor-only build: the CUDA one, about 3 GB, does not fit in it).
+    # Tried here on a runner without a GPU: the wizard must refuse and leave the processor-only build; forced in, the
+    # CUDA build must load and an update must keep it from breaking anything; removing it brings the processor build back.
+    needs: bundle
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: LanePulse-Setup-${{ needs.bundle.outputs.version }}
+          path: setup
+      - name: Make room on drive C
+        shell: pwsh
+        run: |
+          foreach ($d in "C:\Android", "C:\ghcup", "C:\hostedtoolcache\windows\Java_Temurin-Hotspot_jdk", "C:\Program Files\dotnet\sdk\6*") {
+            Get-Item $d -ErrorAction SilentlyContinue | ForEach-Object { cmd /c rmdir /s /q "$($_.FullName)" }
+          }
+          Write-Host ("C: {0:N1} GB free" -f ((Get-PSDrive C).Free / 1GB))
+      - name: The CUDA build of the bundle's PyTorch
+        shell: pwsh
+        run: |
+          $t = "${{ needs.bundle.outputs.torch }}"; $tv = "${{ needs.bundle.outputs.torchvision }}"
+          if (-not $t -or -not $tv) { throw "The bundle job did not say which PyTorch it carries" }
+          $gpu = "$env:RUNNER_TEMP\gpu-training"
+          New-Item -ItemType Directory -Force "$gpu\wheels" | Out-Null
+          # Builds with Blackwell (RTX PRO 6000, RTX 50) as well as Ada and Turing (RTX 6000 Ada, Quadro RTX 6000),
+          # oldest CUDA first: it needs the oldest driver. Windows driver minimums from NVIDIA's CUDA release notes.
+          $min = @{ "cu128" = "570.65"; "cu129" = "576.02"; "cu130" = "580.88" }
+          $got = $null
+          foreach ($cu in "cu128", "cu129", "cu130") {
+            python -m pip download --no-deps --only-binary=:all: --platform win_amd64 --python-version 3.12 --implementation cp `
+              -d "$gpu\wheels" --index-url "https://download.pytorch.org/whl/$cu" "torch==$t+$cu" "torchvision==$tv+$cu"
+            if ($LASTEXITCODE -eq 0) { $got = $cu; break }
+            Get-ChildItem "$gpu\wheels" | Remove-Item -Force
+          }
+          if (-not $got) { throw "No CUDA build of PyTorch $t / torchvision $tv for Windows (tried cu128, cu129, cu130)" }
+          $cuda = "$($got.Substring(2, 2)).$($got.Substring(4))"
+          @{ torch = "$t+$got"; torchvision = "$tv+$got"; cuda = $cuda; min_driver = $min[$got] } | ConvertTo-Json | Set-Content -Encoding ascii "$gpu\gpu.json"
+          Get-Content "$gpu\gpu.json"
+          Copy-Item packaging\install-gpu-training.ps1 $gpu
+          Push-Location $gpu
+          @(Get-ChildItem -Recurse -File wheels) + @(Get-Item gpu.json) | ForEach-Object {
+            "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $((Resolve-Path -Relative $_.FullName).Substring(2) -replace '\\', '/')"
+          } | Set-Content -Encoding ascii SHA256SUMS
+          Pop-Location
+          Get-Content "$gpu\SHA256SUMS"
+          Write-Host ("GPU training: {0:N2} GB" -f ((Get-ChildItem -Recurse -File $gpu | Measure-Object Length -Sum).Sum / 1GB))
+      - name: Build the GPU training wizard
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc "/DGpuDir=$env:RUNNER_TEMP\gpu-training" "/DAppVersion=${{ needs.bundle.outputs.version }}" "/DOutDir=$PWD\gpu-setup" packaging\gpu-training.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed for the GPU training installer" }
+          Get-ChildItem gpu-setup | Format-Table Name, Length
+      - name: Try the GPU training wizard (no GPU here)
+        shell: pwsh
+        env:
+          PIP_NO_INDEX: "1"
+          HTTPS_PROXY: http://127.0.0.1:9
+          HTTP_PROXY: http://127.0.0.1:9
+        run: |
+          $env:PATH = ($env:PATH -split ";" | Where-Object { $_ -notmatch "Python" }) -join ";"
+          foreach ($f in "py.exe", "pyw.exe") { if (Test-Path "C:\Windows\$f") { Rename-Item "C:\Windows\$f" "$f.hidden" } }
+          $dir = "$env:LOCALAPPDATA\TrafficWorkbench"
+          $gpuExe = (Get-ChildItem gpu-setup -Filter *.exe | Select-Object -First 1).FullName
+          function Run-Setup([string]$exe, [string]$what) {
+            $p = Start-Process -PassThru $exe -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/LOG=$env:RUNNER_TEMP\setup-$what.log"
+            if (-not $p.WaitForExit(30 * 60 * 1000)) { throw "$($what): Setup did not finish" }
+            Get-Content "$dir\logs\install-gpu-training.log", "$dir\logs\install.log" -ErrorAction SilentlyContinue | Select-Object -Last 20 | Out-Host
+            return $p.ExitCode
+          }
+          function Torch([string]$venv) { (& "$venv\Scripts\python.exe" -c "import torch; print(torch.__version__, torch.version.cuda)" | Select-Object -Last 1).Trim() }
+          # Without LanePulse it refuses.
+          if ((Run-Setup $gpuExe "gpu-alone") -eq 0) { throw "the GPU training installer ran without LanePulse installed" }
+          if ((Run-Setup (Get-ChildItem setup -Filter *.exe | Select-Object -First 1).FullName "main") -ne 0) { throw "LanePulse did not install" }
+          & "$dir\autostart.ps1" -Mode remove | Out-Host
+          $venv = (Get-Content "$dir\current.txt" -Raw).Trim()
+          $before = Torch $venv
+          Write-Host "PyTorch as installed: $before"
+          if ($before -notmatch " None$") { throw "LanePulse-Setup should carry the processor-only PyTorch: $before" }
+          # No NVIDIA GPU here: the wizard refuses, says why, and changes nothing.
+          if ((Run-Setup $gpuExe "gpu") -eq 0) { throw "the GPU training installer succeeded on a computer without an NVIDIA GPU" }
+          if ((Get-Content "$dir\logs\install-gpu-training-problem.txt" -Raw) -notmatch "NVIDIA") { throw "the GPU training installer did not say that there is no NVIDIA GPU" }
+          if ((Torch $venv) -ne $before) { throw "a refused GPU training install changed PyTorch" }
+          # Forced in (as on a computer with a GPU): the CUDA build loads and LanePulse's training still starts.
+          & "$dir\install-gpu-training.ps1" -Target $dir -From "$env:RUNNER_TEMP\gpu-training" -Force | Out-Host
+          if ($LASTEXITCODE -ne 0) { throw "forcing the CUDA build in failed" }
+          $cuda = Torch $venv
+          Write-Host "PyTorch forced in: $cuda"
+          if ($cuda -match " None$" -or $cuda -notmatch "\+cu") { throw "the CUDA build of PyTorch is not in place: $cuda" }
+          & "$venv\Scripts\python.exe" -c "from trafficwb import training_env as t; s = t.status(wait=True); print(s['device'], s.get('gpu_note')); assert s['state'] == 'ready', s"
+          if ($LASTEXITCODE -ne 0) { throw "training does not start with the CUDA build of PyTorch" }
+          if (-not (Test-Path "$dir\gpu-training\gpu.json")) { throw "the CUDA build was not kept for updates" }
+          # An update over it on a computer without a GPU: the CUDA build is not applied, and the update still works.
+          if ((Run-Setup (Get-ChildItem setup -Filter *.exe | Select-Object -First 1).FullName "repair") -ne 0) { throw "the update over GPU training failed" }
+          if (-not (Select-String -Path "$dir\logs\install.log" -Pattern "GPU training not applied" -Quiet)) { throw "the update did not say why GPU training was not applied" }
+          & "$dir\autostart.ps1" -Mode remove | Out-Host
+          # Removing it: the kept copy goes, and the processor-only build is back where the CUDA one was.
+          & "$dir\install-gpu-training.ps1" -Target $dir -Venv $venv -Uninstall | Out-Host
+          if ((Torch $venv) -ne $before) { throw "removing GPU training did not put the processor-only PyTorch back" }
+          if (Test-Path "$dir\gpu-training") { throw "removing GPU training left its kept copy" }
+          Write-Host "GPU training wizard OK."
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LanePulse-GPU-Training-${{ needs.bundle.outputs.version }}
+          path: gpu-setup/*.exe
           compression-level: 0
           retention-days: 90
 
@@ -839,7 +971,7 @@ jobs:
     # that joins them, and SHA256SUMS lists the whole file. Runs only after every check above has passed; a
     # version that already has a release is left as it is (raise the version to publish again).
     if: github.ref == 'refs/heads/main'
-    needs: [bundle, bare-windows, windows-failures, mac-app, linux-server, rhel-server, training-kit]
+    needs: [bundle, gpu-training, bare-windows, windows-failures, mac-app, linux-server, rhel-server, training-kit]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -867,6 +999,11 @@ jobs:
         if: steps.v.outputs.exists != '1'
         with:
           name: LanePulse-Detectors-${{ steps.v.outputs.version }}
+          path: rel
+      - uses: actions/download-artifact@v4
+        if: steps.v.outputs.exists != '1'
+        with:
+          name: LanePulse-GPU-Training-${{ steps.v.outputs.version }}
           path: rel
       - uses: actions/download-artifact@v4
         if: steps.v.outputs.exists != '1'
@@ -919,7 +1056,7 @@ jobs:
               printf -- "$split_note"
               echo
             fi
-            echo "**Windows**: LanePulse-Setup-$V.exe installs LanePulse; LanePulse-Detectors-$V.exe (optional, run after it) adds the largest detector sizes."
+            echo "**Windows**: LanePulse-Setup-$V.exe installs LanePulse; LanePulse-Detectors-$V.exe (optional, run after it) adds the largest detector sizes; LanePulse-GPU-Training-$V.exe (optional, for a computer with an NVIDIA GPU) makes training run on the GPU."
             echo
             echo "SHA256SUMS lists each whole file, to check the joined file with \`sha256sum -c SHA256SUMS --ignore-missing\` (or \`certutil -hashfile <file> SHA256\` on Windows)."
           } > ../notes.md

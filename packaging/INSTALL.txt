@@ -72,3 +72,8 @@ GPU
   DirectML by itself. Force a build with -Ort cuda, -Ort directml or -Ort cpu.
 - Models run on an NVIDIA GPU when the CUDA build and a suitable driver are present, else on DirectML,
   else on the CPU. The missions page shows which is in use and why. Set TWB_ACCELERATOR=cpu in start.cmd to force the CPU.
+- Training on an NVIDIA GPU: LanePulse-Setup carries the processor-only PyTorch (the GPU build is about 3 GB and does
+  not fit in it), so training runs on the processor even when Settings lists the card. Run LanePulse-GPU-Training-
+  <version>.exe (same version, after LanePulse-Setup) to train on the GPU; it checks that PyTorch then sees the card and
+  says why if not (usually an NVIDIA driver too old for its CUDA). Later LanePulse updates keep it. Restart LanePulse
+  after it. Uninstalling it ("LanePulse GPU training" in Apps) puts the processor-only build back.

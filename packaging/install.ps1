@@ -354,6 +354,14 @@ if ($Choice -eq "cuda" -and $used -ne "cuda" -and -not $SkipCheck -and -not $scr
 }
 Write-Host "ONNX Runtime build: ${Choice}; models run on: ${used}"
 
+# Training on the NVIDIA GPU: when LanePulse-GPU-Training was installed before, its CUDA build of PyTorch (kept in
+# <Target>\gpu-training) goes into this version too, if it is for the same PyTorch version and the GPU can use it.
+$gpuScript = Join-Path $Target "install-gpu-training.ps1"
+if ($Info.training -and (Test-Path (Join-Path $Target "gpu-training\gpu.json")) -and (Test-Path $gpuScript)) {
+  try { & $gpuScript -Target $Target -Venv $Venv -Reapply | Out-Host }
+  catch { Write-Host "GPU training was not applied to this version: $($_.Exception.Message) Training runs on the processor." }
+}
+
 # 6. Back up the data before the new version touches it, then switch the start script.
 New-Item -ItemType Directory -Force -Path $Data | Out-Null
 if ($BackupDir -and (Test-Path (Join-Path $Data "control.db"))) {

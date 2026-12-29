@@ -470,6 +470,7 @@ function TrainCard({ missionId, s, act }: { missionId: string; s: any; act: Act 
         <p style={{ marginTop: 0 }}>Training runs on this computer: <b>{t.device}</b>.{" "}
           {cpu ? "On a processor without a supported GPU it is slow: for a few hundred images, expect a night. Processing of new images continues meanwhile, more slowly."
             : "For a few hundred images, expect roughly one to two hours."}</p>
+        {t.gpu_note && <div className="msg err">{t.gpu_note}</div>}
         {!active && <div className="row">
           <DatasetPicker s={s} missionId={missionId} value={ds} onChange={setRefs} label="Dataset versions to train on" />
           <label>Start from

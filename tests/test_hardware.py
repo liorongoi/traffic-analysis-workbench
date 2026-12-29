@@ -5,6 +5,7 @@ from test_learning import _pack
 from test_web_api import H1, Fake, direct_access
 
 from trafficwb import hardware as hw
+from trafficwb import hardware as hw_mod
 from trafficwb.web.app import create_app
 
 CPU_SMALL = {"cpu_threads": 4, "memory_gb": 8, "nvidia": [], "apple_silicon": False, "onnx": ["CPUExecutionProvider"]}
@@ -77,3 +78,23 @@ def test_screens_show_and_change_the_sizes(tmp_path, monkeypatch):
     assert c.put("/api/hardware/sizes", json={"family": "yolox", "size": "huge"}, headers=H1).status_code == 400
     r = c.put("/api/hardware/sizes", json={"family": "yolox", "size": None}, headers=H1).json()
     assert r["families"]["yolox"]["runs"] == "s"
+
+
+def test_training_sized_for_the_processor_when_pytorch_cannot_use_the_gpu():
+    hw = {"cpu_threads": 32, "memory_gb": 128, "nvidia": [{"name": "NVIDIA RTX 6000 Ada Generation", "memory_gb": 48.0}],
+          "onnx": ["CUDAExecutionProvider", "CPUExecutionProvider"], "apple_silicon": False}
+    assert hw_mod.levels(hw)["train"][0] == 4
+    lv = hw_mod.levels(hw, train_gpu=False)
+    assert lv["train"] == (0, "the processor (32 threads, 128 GB)")
+    assert lv["run"][0] == 4                        # detection does not depend on PyTorch
+
+
+def test_gpu_note_says_why_training_skips_the_gpu():
+    from trafficwb import training_env as te
+    g = [{"name": "NVIDIA RTX 6000 Ada Generation", "memory_gb": 48.0}]
+    assert te.gpu_note("cuda", g) is None
+    assert te.gpu_note("cpu", []) is None
+    win = te.gpu_note("cpu", g, torch_cuda=None, torch_version="2.15.0+cpu", windows=True)
+    assert "RTX 6000" in win and "LanePulse-GPU-Training" in win
+    assert "without CUDA" in te.gpu_note("cpu", g, torch_cuda=None, torch_version="2.15.0", windows=False)
+    assert "driver" in te.gpu_note("cpu", g, torch_cuda="12.8", torch_version="2.15.0+cu128", windows=True)

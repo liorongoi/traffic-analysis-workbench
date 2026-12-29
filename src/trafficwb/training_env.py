@@ -6,6 +6,7 @@ time the learning page asks; until then the answer is "checking".
 from __future__ import annotations
 
 import importlib.util
+import sys
 import threading
 
 _lock = threading.Lock()
@@ -26,18 +27,44 @@ def _probe() -> dict:
                **_rfdetr(),
                "detr": _detr(),
                # suggested rounds: a GPU does 40 in an hour or two; a CPU needs a night for about 20
-               "suggested_epochs": 40 if dev.type in ("cuda", "mps") else 20}
+               "suggested_epochs": 40 if dev.type in ("cuda", "mps") else 20,
+               "gpu_note": gpu_note(dev.type)}
         out["recommended"] = recommended(out)
         return out
     except Exception as exc:                       # a broken PyTorch must never break the learning page
         return {"state": "unavailable", "reason": f"PyTorch does not start here: {type(exc).__name__}: {exc}"}
 
 
+def gpu_note(device_type: str, gpus: list[dict] | None = None, torch_cuda: str | None = "?",
+             torch_version: str = "", windows: bool | None = None) -> str | None:
+    """Why training runs on the processor although this computer has an NVIDIA GPU (nvidia-smi sees one), or None."""
+    if device_type != "cpu":
+        return None
+    if gpus is None:
+        from . import hardware
+        gpus = hardware.detect().get("nvidia") or []
+    if not gpus:
+        return None
+    if torch_cuda == "?":
+        import torch
+        torch_cuda, torch_version = torch.version.cuda, torch.__version__
+    name = gpus[0].get("name") or "The NVIDIA GPU"
+    windows = sys.platform == "win32" if windows is None else windows
+    if not torch_cuda:
+        if windows:
+            return (f"{name} is not used for training: this installation has the processor-only PyTorch. Run "
+                    f"LanePulse-GPU-Training (on the same download page as LanePulse-Setup, same version), then restart "
+                    f"LanePulse to train on the GPU.")
+        return f"{name} is not used for training: PyTorch here ({torch_version}) was built without CUDA."
+    return (f"{name} is not used for training: PyTorch {torch_version} (CUDA {torch_cuda}) could not start on it. "
+            f"The NVIDIA driver is probably too old for it: update the driver, then restart LanePulse.")
+
+
 def recommended(env: dict) -> dict:
     """The size of each detector a training starts from on this computer, among the starting weights shipped here
     (hardware.levels: the GPU's memory, an Apple GPU, or the processor), and why: {"why", "sizes": {family: size}}."""
     from . import hardware
-    lv = hardware.levels()["train"]
+    lv = hardware.levels(train_gpu=env.get("device_type") != "cpu")["train"]
     have = {"yolox": env.get("yolox_weights") or [], "rf-detr": env.get("rfdetr_weights") or [],
             **{a: v.get("weights") or [] for a, v in (env.get("detr") or {}).items()}}
     return {"why": lv[1], "level": lv[0], "sizes": {f: hardware.pick(f, lv[0], w) for f, w in have.items()}}

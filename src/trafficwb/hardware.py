@@ -90,8 +90,9 @@ def detect() -> dict:
             "memory_gb": _ram_gb(), "nvidia": _nvidia(), "apple_silicon": apple, "onnx": _onnx_providers()}
 
 
-def levels(hw: dict | None = None) -> dict:
-    """{"run": (level, why), "train": (level, why)} for this computer."""
+def levels(hw: dict | None = None, train_gpu: bool = True) -> dict:
+    """{"run": (level, why), "train": (level, why)} for this computer. train_gpu=False: PyTorch here cannot use the
+    NVIDIA GPU (a processor-only build, or a driver too old for it), so training is sized for the processor."""
     hw = hw or detect()
     ram = hw.get("memory_gb") or 8
     threads = hw.get("cpu_threads") or 1
@@ -108,7 +109,7 @@ def levels(hw: dict | None = None) -> dict:
         run = (max(cpu[0], 1), "the Apple GPU, Neural Engine and processor (Core ML)")
     else:
         run = cpu
-    if gpu:
+    if gpu and train_gpu:
         train = (1 if gpu < 6 else 2 if gpu < 12 else 3 if gpu < 20 else 4, f"{gname} ({gpu:g} GB)")
     elif hw.get("apple_silicon"):
         train = (1 if ram < 16 else 2 if ram < 32 else 3, f"the Apple GPU ({ram:g} GB shared)")
@@ -175,11 +176,11 @@ def run_size(family: str, data_root: Path | str | None = None, models_root: Path
 
 
 def summary(data_root: Path | str | None = None, models_root: Path | None = None,
-            trainable: dict[str, list[str]] | None = None) -> dict:
+            trainable: dict[str, list[str]] | None = None, train_gpu: bool = True) -> dict:
     """For the screens: the hardware, and per family the sizes installed, the size chosen automatically for detection
-    and for training, and the operator's choice."""
+    and for training, and the operator's choice. train_gpu=False when PyTorch here cannot use the NVIDIA GPU."""
     hw = detect()
-    lv = levels(hw)
+    lv = levels(hw, train_gpu)
     run_have = installed_runnable(models_root)
     chosen = choices(data_root)
     fams = {}

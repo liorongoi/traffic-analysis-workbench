@@ -7,6 +7,8 @@ Train on the learning page (the usual way)
 - On a mission's Learning tab: freeze a dataset version, then under "Train a new vehicle detector here" pick it and
   press Train. The page shows what it trains on (an NVIDIA GPU, the Apple GPU on a Mac, or the processor), the round
   it is on and the time left. You can close the browser; Pause and Stop are on the same card.
+- Windows with an NVIDIA GPU: also run LanePulse-GPU-Training-<version>.exe (next to LanePulse-Setup, same version)
+  once. Without it, LanePulse on Windows trains on the processor, and the training page says so.
 - Rough time for a few hundred images: one to two hours on a GPU; a night on the processor alone. Processing new
   images continues meanwhile (more slowly on the processor). One training runs at a time on a computer.
 - When it ends, the new model is added and evaluated on the dataset's test images. Compare it with the model in use
