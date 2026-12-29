@@ -72,3 +72,7 @@ GPU
   DirectML by itself. Force a build with -Ort cuda, -Ort directml or -Ort cpu.
 - Models run on an NVIDIA GPU when the CUDA build and a suitable driver are present, else on DirectML,
   else on the CPU. The missions page shows which is in use and why. Set TWB_ACCELERATOR=cpu in start.cmd to force the CPU.
+- SAM 3.1 runs on the NVIDIA GPU too once its GPU pack is added (it does not fit in the Setup): download
+  LanePulse-SAM3-GPU-<version>.zip from the same release and double-click C:\TrafficWorkbench\import-model.cmd with it
+  (or: import-model.cmd "D:\Downloads\LanePulse-SAM3-GPU-<version>.zip"). It needs the CUDA build of ONNX Runtime
+  (NVIDIA driver 580 or later); otherwise SAM 3.1 keeps running on the processor and says why.

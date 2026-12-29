@@ -10,7 +10,8 @@ Every size of the four fast detectors is fetched by default, so the app can choo
 rfdetr package; --no-rfdetr skips it); D-FINE nano to xlarge and RT-DETRv2 R18 to R101 (need PyTorch and transformers;
 --no-detr skips them). --yolox-sizes, --rfdetr-sizes and --detr-sizes pick fewer; --minimal keeps one of each.
 It also fetches the indoor/outdoor sorter (CLIP ViT-B/32 image encoder, 8-bit, 89 MB), SAM 3.1
-(sam3.1-w8a16, about 880 MB; --no-sam3 skips it) and the training starting weights
+(sam3.1-w8a16, about 880 MB; --no-sam3 skips it), with --sam3-gpu also SAM 3.1 for NVIDIA GPUs (sam3.1-onnx, 1.7 GB),
+and the training starting weights
 (yolox_<size>.pth, rf-detr-<size>-coco.pth, d-fine-<size>-coco.pth, rt-detr-<size>-coco.pth) into training_weights/;
 the installers put them next to their own Python (share/lanepulse), so training on the learning page never goes
 online. Files already in --dest and --training-weights are checked and kept, so with everything staged it runs
@@ -195,6 +196,93 @@ SAM3_CARD = {
 }
 
 
+# SAM 3.1 for NVIDIA GPUs: the ONNX export in the same repository and commit, which the OpenVINO build above was
+# converted from. ONNX Runtime runs it with CUDA (OpenVINO cannot use NVIDIA cards). Its weights are stored at 16 bits
+# (each one cast back to 32 bits when the model loads, so the arithmetic stays 32-bit), which halves the 3.3 GB
+# download to 1.7 GB at the precision of the repository's own FP16 build. Fetched with --sam3-gpu; the installers
+# for NVIDIA machines carry it (the server package, and the Windows detectors installer).
+SAM3_GPU_FILES = {
+    "vision-encoder.onnx": ("onnx/vision-encoder.onnx", "36df9786f3b7119fa5200a16842bb8d6610c0775604fadc57765342cb9ad491c"),
+    "text-encoder.onnx": ("onnx/text-encoder.onnx", "1935e15d89a01c1b7b77e887574c4b3236d7bd2fc83ff7459d11fa8c0f1ab4c1"),
+    "prompt-decoder.onnx": ("onnx/prompt-decoder.onnx", "2dbd37853e5b6766b1db41317f5f2fb0af17b1abb56fe8a21dba0c29c1ab4e3f"),
+}
+SAM3_GPU_CARD = {
+    **{k: v for k, v in SAM3_CARD.items() if k not in ("precision", "runtime")},
+    "name": "sam3.1-onnx",
+    "version": "onnx-9e742f7",
+    "source": "https://huggingface.co/rajeshgangireddy/SAM3_OpenVINO (ONNX export of facebook/sam3.1 in onnx/, commit "
+              f"{SAM3_COMMIT}); original model https://github.com/facebookresearch/sam3",
+    "precision": "16-bit weights (from the FP32 export), 32-bit arithmetic",
+    "runtime": "onnxruntime",
+    "weights": "vision-encoder.onnx",
+    "graphs": {"vision": "vision-encoder.onnx", "text": "text-encoder.onnx", "decoder": "prompt-decoder.onnx"},
+    "accelerator": "cuda",
+}
+
+
+def halve_weights(src: Path, dst: Path, min_size: int = 1024) -> None:
+    """Writes ``src`` with every large 32-bit weight stored at 16 bits and a Cast back to 32 bits before its use."""
+    import numpy as np
+    import onnx
+    from onnx import helper, numpy_helper
+    m = onnx.load(str(src))
+    g = m.graph
+    keep, casts = [], []
+    for init in g.initializer:
+        if init.data_type == onnx.TensorProto.FLOAT and int(np.prod(init.dims or [1])) >= min_size:
+            a = numpy_helper.to_array(init)
+            h = numpy_helper.from_array(np.clip(a, -65504, 65504).astype(np.float16), init.name + "__f16")
+            keep.append(h)
+            casts.append(helper.make_node("Cast", [h.name], [init.name], to=onnx.TensorProto.FLOAT,
+                                          name=init.name + "__to_f32"))
+        else:
+            keep.append(init)
+    del g.initializer[:]
+    g.initializer.extend(keep)
+    nodes = casts + list(g.node)
+    del g.node[:]
+    g.node.extend(nodes)
+    onnx.save(m, str(dst))
+
+
+def fetch_sam3_gpu(dest: Path) -> int:
+    d = dest / SAM3_GPU_CARD["name"] / SAM3_GPU_CARD["version"]
+    if (d / "model.json").is_file():
+        print(f"ok {d}")
+        return 0
+    tmp = d.with_name(d.name + ".partial")
+    tmp.mkdir(parents=True, exist_ok=True)
+    for name, (path, want) in {**SAM3_GPU_FILES, "tokenizer.json": SAM3_FILES["tokenizer.json"]}.items():
+        raw = tmp / (name + ".fp32" if name.endswith(".onnx") else name)
+        if (tmp / name).exists() and name.endswith(".onnx"):
+            continue
+        if not (raw.exists() and sha256_file(raw) == want):
+            print(f"downloading {SAM3_BASE}{path}")
+            fetch(SAM3_BASE + path, raw)
+            got = sha256_file(raw)
+            if got != want:
+                raw.unlink()
+                print(f"error: checksum mismatch for SAM 3.1 (GPU) {name}: {got}", file=sys.stderr)
+                return 1
+        if name.endswith(".onnx"):
+            halve_weights(raw, tmp / name)
+            raw.unlink()
+    lic = Path(__file__).resolve().parents[1] / "packaging" / "licenses" / "SAM-LICENSE.txt"
+    if sha256_file(lic) != SAM3_LICENSE_SHA256:
+        print(f"error: {lic} is not Meta's SAM License text as pinned", file=sys.stderr)
+        return 1
+    (tmp / "LICENSE").write_bytes(lic.read_bytes())
+    card = dict(SAM3_GPU_CARD)
+    card["sha256"] = sha256_file(tmp / card["weights"])
+    card["files"] = {n: sha256_file(tmp / n) for n in [*SAM3_GPU_FILES, "tokenizer.json", "LICENSE"]
+                     if n != card["weights"]}
+    card["source_sha256"] = {n: w for n, (_, w) in SAM3_GPU_FILES.items()}
+    (tmp / "model.json").write_text(json.dumps(card, indent=2), encoding="utf-8")
+    tmp.replace(d)
+    print(f"ok {d}")
+    return 0
+
+
 def fetch(url: str, dest: Path, tries: int = 4) -> None:
     import time
     part = dest.with_name(dest.name + ".partial")
@@ -365,6 +453,8 @@ def main(argv=None) -> int:
     ap.add_argument("--dest", default=str(Path(__file__).resolve().parents[1] / "models"))
     ap.add_argument("--training-weights", default=str(Path(__file__).resolve().parents[1] / "training_weights"))
     ap.add_argument("--no-sam3", action="store_true", help="skip SAM 3.1 (about 880 MB), e.g. for unit tests")
+    ap.add_argument("--sam3-gpu", action="store_true",
+                    help="also SAM 3.1 for NVIDIA GPUs (sam3.1-onnx: 3.3 GB downloaded, 1.7 GB kept; needs the onnx package)")
     ap.add_argument("--no-rfdetr", action="store_true", help="skip RF-DETR (needs PyTorch and rfdetr on this machine)")
     ap.add_argument("--require-rfdetr", action="store_true", help="fail when RF-DETR cannot be exported here")
     ap.add_argument("--rfdetr-sizes", default=RFDETR_SIZES_DEFAULT,
@@ -408,6 +498,8 @@ def main(argv=None) -> int:
         card["weights"] = "model.onnx"
         (d / "model.json").write_text(json.dumps(card, indent=2), encoding="utf-8")
         print(f"ok {d}")
+    if a.sam3_gpu and not a.no_sam3 and fetch_sam3_gpu(Path(a.dest)):
+        return 1
     if not a.no_sam3 and fetch_sam3(Path(a.dest)):
         return 1
     t = Path(a.training_weights)

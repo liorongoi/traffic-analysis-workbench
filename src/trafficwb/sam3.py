@@ -21,6 +21,14 @@ An instance's score is sigmoid(pred_logit) x sigmoid(presence_logit): the presen
 named thing is in the image at all, which is what keeps "bus" from outlining a car. The image is
 resized to S x S without keeping its aspect ratio and normalised to (x - 0.5) / 0.5, as SAM 3 was trained.
 
+On a computer with an NVIDIA GPU, a second pack (``GPU_PACK_NAME``) holds the same five graphs as ONNX, exported
+from the same commit of the same repository (the export the OpenVINO build was made from), with the weights kept
+at 16 bits and the arithmetic in 32. ONNX Runtime runs it on the GPU through CUDA, about ten times faster than the
+CPU. OpenVINO cannot use NVIDIA cards, so the OpenVINO pack stays the choice everywhere else, and also here when
+CUDA does not start (an old driver, a missing library, not enough GPU memory); the reason is kept and shown.
+``TWB_ACCELERATOR=cpu`` (or ``directml``, ``coreml``) keeps SAM 3.1 on the CPU too; ``TWB_SAM3_DEVICE`` (auto, cuda,
+cpu) sets SAM 3.1 alone.
+
 The models are loaded on first use, shared by every mission, and unloaded after some minutes without use
 (``IDLE_UNLOAD_S``), since they hold about 2 GB of memory while loaded.
 """
@@ -39,6 +47,8 @@ from .detect import (COCO_VEHICLES, Detection, family, VEHICLE_CLASSES, _iou, _m
 from .models import ModelPack, ModelPackError
 
 PACK_NAME = "sam3.1-w8a16"
+GPU_PACK_NAME = "sam3.1-onnx"     # the same graphs as ONNX, for ONNX Runtime on an NVIDIA GPU (CUDA)
+GPU_DEVICE = "CUDA"               # the ONNX Runtime device engine() runs the GPU pack on (the tests use "CPU")
 TASK = "segmentation"
 IDLE_UNLOAD_S = 600
 MIN_MEMORY = 12 * 2**30        # below this much memory in the computer, the screens warn before SAM 3.1 is used
@@ -109,6 +119,10 @@ class Sam3Unavailable(RuntimeError):
     """The SAM 3.1 pack or OpenVINO is not installed; the message says what to do."""
 
 
+class Sam3GpuUnavailable(RuntimeError):
+    """The GPU pack could not start on CUDA here; the OpenVINO pack is used instead."""
+
+
 def import_openvino():
     """OpenVINO, with its usage reporting switched off.
 
@@ -142,13 +156,32 @@ class Instance:
         return cv2.resize(self.mask_logits, (w, h), interpolation=cv2.INTER_LINEAR) > 0
 
 
-class Sam3Engine:
-    """The five SAM 3.1 graphs on OpenVINO's CPU device. Thread-safe; one image at a time."""
+class _OrtGraph:
+    """One ONNX Runtime session, called like a compiled OpenVINO model is here: with a feed, giving named outputs."""
 
-    def __init__(self, pack: ModelPack, device: str = "CPU"):
+    def __init__(self, session):
+        self.session = session
+        self.names = [o.name for o in session.get_outputs()]
+        self.inputs = {i.name: i.type for i in session.get_inputs()}
+
+    def run(self, feed: dict) -> dict:
+        feed = {k: (v.astype(np.bool_) if self.inputs.get(k) == "tensor(bool)" else v) for k, v in feed.items()
+                if k in self.inputs}
+        return dict(zip(self.names, self.session.run(None, feed)))
+
+
+class Sam3Engine:
+    """The five SAM 3.1 graphs: on OpenVINO's CPU device, or for the GPU pack (``"runtime": "onnxruntime"`` on its
+    card) on ONNX Runtime with CUDA. Thread-safe; one image at a time."""
+
+    def __init__(self, pack: ModelPack, device: str | None = None):
         self.pack = pack
         self.card = pack.card
-        self.device = device
+        self.runtime = self.card.get("runtime", "openvino")
+        # OpenVINO: its device name. ONNX Runtime: "CUDA", or "CPU" (the tests, and checking the export on a computer
+        # without a GPU).
+        self.device = device or ("CUDA" if self.runtime == "onnxruntime" else "CPU")
+        self.providers: list[str] = []
         self.image_size = int(self.card.get("input_size", 1008))
         self.text_len = int(self.card.get("text_length", 32))
         self.pad_id = int(self.card.get("pad_token_id", 49407))
@@ -167,6 +200,9 @@ class Sam3Engine:
     def load(self) -> None:
         with self._lock:
             if self._models is not None:
+                return
+            if self.runtime == "onnxruntime":
+                self._load_ort()
                 return
             try:
                 ov = import_openvino()
@@ -188,8 +224,52 @@ class Sam3Engine:
                 models[part] = core.compile_model(model, self.device)
             self._models = models
             self._tokenizer = Tokenizer.from_file(str(self.pack.path / self.card["tokenizer"]))
+            self.providers = [f"OpenVINO {self.device}"]
             self.load_seconds = round(time.monotonic() - t0, 2)
             self.last_used = time.monotonic()
+
+    def _load_ort(self) -> None:
+        """The GPU pack on ONNX Runtime. Raises Sam3GpuUnavailable when CUDA is asked for and does not run it."""
+        from . import runtime as rt
+        try:
+            import onnxruntime as ort
+        except ImportError as exc:
+            raise Sam3GpuUnavailable("ONNX Runtime is not installed") from exc
+        from tokenizers import Tokenizer
+        cuda = self.device.upper() == "CUDA"
+        if cuda and rt.CUDA not in ort.get_available_providers():
+            raise Sam3GpuUnavailable("this ONNX Runtime build has no CUDA")
+        t0 = time.monotonic()
+        opts = ort.SessionOptions()
+        opts.log_severity_level = 3
+        # Grow GPU memory only as needed, so YOLOX and other missions' models still fit next to SAM 3.1.
+        providers = [(rt.CUDA, {"arena_extend_strategy": "kSameAsRequested",
+                                "cudnn_conv_algo_search": "HEURISTIC"}), rt.CPU] if cuda else [rt.CPU]
+        models = {}
+        try:
+            for part in ("vision", "text", "decoder"):
+                sess = ort.InferenceSession(str(self._graph(part)), opts, providers=providers)
+                if cuda and sess.get_providers()[0] != rt.CUDA:
+                    raise Sam3GpuUnavailable("CUDA could not be used (NVIDIA driver or CUDA libraries missing)")
+                models[part] = _OrtGraph(sess)
+            self._models = models
+            self._tokenizer = Tokenizer.from_file(str(self.pack.path / self.card["tokenizer"]))
+            if cuda:
+                # One real image and prompt: a GPU that starts but cannot run the graphs (memory) fails here, not
+                # in the middle of a mission.
+                self.find(self.encode_image(np.zeros((64, 64, 3), np.uint8)), "car", 1.1)
+                self._text_cache.clear()
+        except Sam3GpuUnavailable:
+            self._models = None
+            raise
+        except Exception as exc:
+            self._models = None
+            if not cuda:
+                raise
+            raise Sam3GpuUnavailable(f"{type(exc).__name__}: {str(exc)[:200]}") from exc
+        self.providers = [f"ONNX Runtime {rt.LABEL.get(sess.get_providers()[0], 'CPU')}"]
+        self.load_seconds = round(time.monotonic() - t0, 2)
+        self.last_used = time.monotonic()
 
     def release(self) -> None:
         with self._lock:
@@ -200,19 +280,29 @@ class Sam3Engine:
     def loaded(self) -> bool:
         return self._models is not None
 
+    @property
+    def accelerator(self) -> str:
+        return "cuda" if self.runtime == "onnxruntime" and self.device.upper() == "CUDA" else "cpu"
+
     def describe(self) -> dict:
         try:
-            version = import_openvino().get_version()
+            if self.runtime == "onnxruntime":
+                import onnxruntime
+                version = onnxruntime.__version__
+            else:
+                version = import_openvino().get_version()
         except ImportError:
             version = None
         return {"model": {"name": self.pack.name, "version": self.pack.version, "sha256": self.pack.sha256},
-                "runtime": {"engine": "openvino", "version": version, "device": self.device,
-                            "precision": self.card.get("precision"), "accelerator": "cpu"},
+                "runtime": {"engine": self.runtime, "version": version, "device": self.device,
+                            "precision": self.card.get("precision"), "accelerator": self.accelerator},
                 "preprocessing": {"resize": [self.image_size, self.image_size], "keep_aspect": False,
                                   "colour": "RGB", "normalise": "(x/255 - 0.5) / 0.5"}}
 
     # ---------- inference ----------
     def _run(self, part: str, feed: dict) -> dict:
+        if self.runtime == "onnxruntime":
+            return self._models[part].run(feed)
         res = self._models[part](feed)
         # An output can carry several tensor names, and get_any_name() may pick an internal one, so map them all.
         return {name: res[o] for o in self._models[part].outputs for name in o.get_names()}
@@ -281,10 +371,43 @@ class Sam3Engine:
 
 # ---------- the shared engine ----------
 
-_shared: dict[str, Sam3Engine] = {}
+_shared: dict[tuple[str, str], Sam3Engine] = {}
 _shared_lock = threading.Lock()
 _reaper: threading.Thread | None = None
+_gpu_failed: dict[str, str] = {}       # GPU pack folder -> why CUDA did not run it in this process
+_verified: set[tuple[str, float]] = set()
 
+
+def gpu_wanted() -> bool:
+    """Whether SAM 3.1 should try the NVIDIA GPU: TWB_SAM3_DEVICE, else TWB_ACCELERATOR (auto or cuda), and an ONNX
+    Runtime build with CUDA in it."""
+    import os
+    s = (os.environ.get("TWB_SAM3_DEVICE") or os.environ.get("TWB_ACCELERATOR") or "auto").strip().lower()
+    if s not in ("auto", "cuda"):
+        return False
+    try:
+        import onnxruntime as ort
+    except ImportError:
+        return False
+    from .runtime import CUDA
+    return CUDA in ort.get_available_providers()
+
+
+def _find_gpu_pack(root: Path | None = None) -> ModelPack | None:
+    from . import models
+    try:
+        base = (root or models.models_root()) / GPU_PACK_NAME
+        versions = sorted(p.name for p in base.iterdir() if (p / "model.json").is_file()) if base.is_dir() else []
+        if not versions:
+            return None
+        d = base / versions[-1]
+        key = (str(d), (d / "model.json").stat().st_mtime)
+        # The GPU pack is 1.7 GB: its checksums are checked once per process, not every time a detector is made.
+        pack = models.ModelPack.load(d, verify=key not in _verified)
+        _verified.add(key)
+        return pack
+    except (OSError, ValueError, ModelPackError):
+        return None
 
 def find_pack(root: Path | None = None) -> ModelPack:
     from . import models
@@ -330,25 +453,35 @@ def save_cpu_check(ok: bool, reason: str | None, root: Path | None = None) -> No
 def available(root: Path | None = None) -> dict:
     """What the screens show about SAM 3.1, without loading it (the checksum is checked on first use)."""
     from . import models
-    cards = [c for c in models.installed(TASK, root) if c["name"] == PACK_NAME]
+    installed = models.installed(TASK, root)
+    cards = [c for c in installed if c["name"] == PACK_NAME]
+    gpu_cards = [c for c in installed if c["name"] == GPU_PACK_NAME]
+    gpu = bool(gpu_cards) and gpu_wanted() and not _gpu_failed
+    on = {"accelerator": "cuda" if gpu else "cpu", "gpu_pack": bool(gpu_cards),
+          "gpu_note": next(iter(_gpu_failed.values()), None)}
+    loaded = any(e.loaded for e in _shared.values())
+    if gpu:
+        # On the GPU, neither OpenVINO, this processor nor the computer's memory decides.
+        return {"installed": True, "pack": gpu_cards[-1], "runtime": True, "loaded": loaded, "memory_gb": None,
+                "memory_note": None, "reason": None, **on}
     check = cpu_check(root)
     if cards and check and not check.get("ok"):
         # It stopped the install check on this processor: offering it would stop LanePulse when it is used.
         return {"installed": False, "pack": cards[-1], "runtime": True, "loaded": False, "memory_gb": None,
-                "memory_note": None, "reason": check.get("reason") or "SAM 3.1 does not run on this computer's processor."}
+                "memory_note": None, **on,
+                "reason": check.get("reason") or "SAM 3.1 does not run on this computer's processor."}
     try:
         import_openvino()
         runtime = True
     except ImportError:
         runtime = False
-    eng = _shared.get(cards[-1]["version"]) if cards else None
     try:
         import psutil
         total = psutil.virtual_memory().total
     except Exception:
         total = None
     return {"installed": bool(cards) and runtime, "pack": cards[-1] if cards else None, "runtime": runtime,
-            "loaded": bool(eng and eng.loaded), "memory_gb": round(total / 2**30, 1) if total else None,
+            "loaded": loaded, "memory_gb": round(total / 2**30, 1) if total else None, **on,
             # one image needs about 7 GB while SAM 3.1 works on it
             "memory_note": None if not total or total >= MIN_MEMORY else
             f"This computer has {total / 2**30:.0f} GB of memory; SAM 3.1 needs about 8 GB free while it works, "
@@ -358,16 +491,35 @@ def available(root: Path | None = None) -> dict:
 
 
 def engine(root: Path | None = None) -> Sam3Engine:
-    """The one engine of this process (models load on first use and unload when idle)."""
+    """The one engine of this process (models load on first use and unload when idle).
+
+    With an NVIDIA GPU, CUDA in ONNX Runtime and the GPU pack installed, that pack is loaded here and now, so a GPU
+    that cannot run it is found before a detector is built around it; then (and for the rest of this process) the
+    OpenVINO pack on the CPU is used instead.
+    """
     global _reaper
-    pack = find_pack(root)                 # verifies every file's checksum
     with _shared_lock:
-        eng = _shared.get(pack.version)
-        if eng is None or eng.pack.path != pack.path:
-            eng = _shared[pack.version] = Sam3Engine(pack)
         if _reaper is None:
             _reaper = threading.Thread(target=_unload_idle, name="sam3-idle", daemon=True)
             _reaper.start()
+        gpu = _find_gpu_pack(root) if gpu_wanted() else None
+        if gpu is not None and str(gpu.path) not in _gpu_failed:
+            eng = _shared.get((gpu.name, gpu.version))
+            if eng is None or eng.pack.path != gpu.path:
+                eng = _shared[(gpu.name, gpu.version)] = Sam3Engine(gpu, GPU_DEVICE)
+            try:
+                eng.load()
+                return eng
+            except Sam3GpuUnavailable as exc:
+                _gpu_failed[str(gpu.path)] = f"SAM 3.1 could not run on the NVIDIA GPU ({exc}); it runs on the CPU."
+                _shared.pop((gpu.name, gpu.version), None)
+                import logging
+                logging.getLogger(__name__).warning(_gpu_failed[str(gpu.path)])
+    pack = find_pack(root)                 # verifies every file's checksum
+    with _shared_lock:
+        eng = _shared.get((pack.name, pack.version))
+        if eng is None or eng.pack.path != pack.path:
+            eng = _shared[(pack.name, pack.version)] = Sam3Engine(pack)
     return eng
 
 
@@ -412,7 +564,8 @@ class Sam3Detector:
         d = self.engine.describe()
         d["preprocessing"] = {**d["preprocessing"], "prompts": {k: list(v) for k, v in self.prompts.items()},
                               "settings": self.settings.record()}
-        d["providers"] = ["OpenVINO CPU"]
+        d["providers"] = list(self.engine.providers) or (
+            ["ONNX Runtime CUDA"] if self.engine.accelerator == "cuda" else ["OpenVINO CPU"])
         return d
 
     def _pass(self, img: np.ndarray, ox: int, oy: int) -> list[Detection]:

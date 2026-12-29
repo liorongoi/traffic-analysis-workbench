@@ -90,7 +90,8 @@ def sam_check() -> dict:
         print(p.stderr.strip(), file=sys.stderr)
     if p.returncode == 0:
         out = json.loads(p.stdout.strip().splitlines()[-1])
-        sam3.save_cpu_check(True, None)
+        if out.get("accelerator") != "cuda":       # on the NVIDIA GPU, the processor was not what was checked
+            sam3.save_cpu_check(True, None)
         return out
     code = p.returncode & 0xFFFFFFFF if p.returncode > 0 else p.returncode
     if p.returncode in ILLEGAL_INSTRUCTION or code in ILLEGAL_INSTRUCTION:
@@ -122,6 +123,9 @@ def sam_check_here() -> dict:
     try:
         eng = sam3.engine()
         out["pack"] = f"{eng.pack.name} {eng.pack.version}"
+        out["accelerator"] = eng.accelerator          # cuda: the GPU pack on the NVIDIA GPU
+        if sam3.available().get("gpu_note"):
+            out["gpu_note"] = sam3.available()["gpu_note"]
         eng.load()
         out["load_s"] = eng.load_seconds
         free = psutil.virtual_memory().available

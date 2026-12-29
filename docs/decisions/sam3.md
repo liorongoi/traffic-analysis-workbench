@@ -106,6 +106,31 @@ These vehicles show as "V" boxes, are corrected like any detection, and are expo
 `vehicle_from_change`. Each empty image is also compared with the others ("empty check"), so a background that would
 produce false vehicles shows it before it is used.
 
+## On an NVIDIA GPU
+
+OpenVINO runs on Intel hardware and cannot use NVIDIA cards, so on a computer with an NVIDIA GPU SAM 3.1 used to run
+on the processor even when YOLOX ran on the GPU. The same repository, at the same commit, also publishes the ONNX
+export its OpenVINO builds were converted from (`onnx/`, FP32, 3.3 GB). `scripts/fetch_models.py --sam3-gpu` fetches
+it, checks each file's SHA-256, and stores every large weight at 16 bits with a Cast back to 32 bits in front of its
+use: 1.7 GB on disk, the weight precision of the repository's FP16 build, and 32-bit arithmetic (ONNX Runtime folds the
+casts when the model loads). That is the `sam3.1-onnx` pack, which ONNX Runtime runs with CUDA.
+
+`sam3.engine()` loads it on the GPU when the pack is installed, ONNX Runtime has CUDA and `TWB_ACCELERATOR` (or
+`TWB_SAM3_DEVICE`, for SAM 3.1 alone) is `auto` or `cuda`. It runs one real image and prompt first; if CUDA does not
+start or cannot run the graphs (driver, libraries, GPU memory), the OpenVINO pack on the CPU is used for the rest of
+that run and the reason is shown with SAM 3.1's status (`gpu_note`). Results record which pack and accelerator found
+them, as before.
+
+Where it ships: in the Linux server package; on Windows the Setup is already at its 4.2 GB limit, so the pack comes
+as `LanePulse-SAM3-GPU-<version>.zip` with each build and is added with `import-model.cmd`. The Mac has no NVIDIA GPU
+and does not need it.
+
+Checked on the CPU (no GPU here), the GPU pack against the OpenVINO W8A16 pack, with the vehicle detector's own
+settings (whole frame plus 2 x 2 tiles, score 0.45), on six frames (two roadside cameras, a night road, a city
+street, a bus stop, a crossing): 51 of the OpenVINO pack's 53 vehicles found again, all in the same class, boxes
+overlapping by 0.95 on average (IoU), scores within 0.006 on average. The two it missed scored 0.4525 and 0.4615 in
+OpenVINO, at the 0.45 threshold; the GPU pack found nothing OpenVINO did not.
+
 ## Not done yet
 
 - Point and box prompts ("this one, and things like it"): the geometry encoders exist in the export but are not shipped.
