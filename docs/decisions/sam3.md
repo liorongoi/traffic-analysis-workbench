@@ -121,9 +121,9 @@ start or cannot run the graphs (driver, libraries, GPU memory), the OpenVINO pac
 that run and the reason is shown with SAM 3.1's status (`gpu_note`). Results record which pack and accelerator found
 them, as before.
 
-Where it ships: in the Linux server package; on Windows the Setup is already at its 4.2 GB limit, so the pack comes
-as `LanePulse-SAM3-GPU-<version>.zip` with each build and is added with `import-model.cmd`. The Mac has no NVIDIA GPU
-and does not need it.
+Where it ships: in the Linux server package; on Windows, LanePulse-Setup and LanePulse-Detectors are each near the
+4.2 GB a Setup can hold, so it is a third wizard, `LanePulse-SAM3-GPU-<version>.exe` (the detectors wizard built with
+`/DKind=sam3gpu`), published with every release. The Mac has no NVIDIA GPU and does not need it.
 
 Checked on the CPU (no GPU here), the GPU pack against the OpenVINO W8A16 pack, with the vehicle detector's own
 settings (whole frame plus 2 x 2 tiles, score 0.45), on six frames (two roadside cameras, a night road, a city
