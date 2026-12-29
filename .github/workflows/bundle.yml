@@ -133,6 +133,19 @@ jobs:
           & $iscc "/DKind=sam3gpu" "/DDetDir=$env:RUNNER_TEMP\sam3gpu" "/DAppVersion=${{ steps.py.outputs.version }}" "/DOutDir=$PWD\sam3gpu-setup" packaging\detectors.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed for the SAM 3.1 GPU installer" }
           Get-ChildItem setup, detectors-setup, sam3gpu-setup | Format-Table Name, Length
+      - name: Make room on drive C for the install tests (three versions side by side, and the add-on wizards)
+        shell: pwsh
+        run: |
+          Write-Host ("C: before: {0:N1} GB free" -f ((Get-PSDrive C).Free / 1GB))
+          python -m pip cache purge | Out-Host
+          foreach ($d in "C:\Android", "C:\ghcup", "C:\hostedtoolcache\windows\Java_Temurin-Hotspot_jdk", "C:\Program Files\dotnet\sdk\6*",
+                         "C:\hostedtoolcache\windows\go", "C:\hostedtoolcache\windows\Ruby", "C:\hostedtoolcache\windows\PyPy",
+                         "C:\hostedtoolcache\windows\CodeQL", "C:\msys64", "C:\Strawberry", "C:\Miniconda", "C:\rtools4*",
+                         "C:\Program Files\LLVM", "C:\Program Files\R", "C:\Program Files\PostgreSQL", "C:\Program Files\MongoDB",
+                         "C:\Program Files\Microsoft SQL Server", "C:\Program Files (x86)\Android") {
+            Get-Item $d -ErrorAction SilentlyContinue | ForEach-Object { cmd /c rmdir /s /q "$($_.FullName)" }
+          }
+          Write-Host ("C: after: {0:N1} GB free" -f ((Get-PSDrive C).Free / 1GB))
       - name: The previous build from main, to test updating over it
         shell: pwsh
         env:
