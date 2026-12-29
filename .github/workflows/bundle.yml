@@ -100,6 +100,23 @@ jobs:
           Write-Host "Shipping $($crt.FullName) (msvcp140.dll $v)"
           Get-ChildItem $crt.FullName | Format-Table Name, Length
           "dir=$($crt.FullName)" >> $env:GITHUB_OUTPUT
+      - name: The newest PyTorch that also has a Windows CUDA build (the GPU training installer carries that same version)
+        shell: pwsh
+        run: |
+          # PyPI's newest PyTorch can be ahead of its CUDA builds on download.pytorch.org (2.16.0 had none yet), and the
+          # GPU training installer must swap in the CUDA build of exactly the version LanePulse-Setup carries.
+          $best = $null
+          foreach ($cu in @("cu128", "cu129") + @(130..139 | ForEach-Object { "cu$_" })) {
+            try { $html = (Invoke-WebRequest "https://download.pytorch.org/whl/$cu/torch/" -UseBasicParsing).Content } catch { continue }
+            foreach ($m in [regex]::Matches($html, "torch-(\d+\.\d+\.\d+)(?:\+|%2B)$cu-cp312-cp312-win_amd64\.whl")) {
+              $v = [version]$m.Groups[1].Value
+              if (-not $best -or $v -gt $best) { $best = $v }
+            }
+          }
+          if (-not $best) { throw "No Windows CUDA build of PyTorch (CUDA 12.8 or later) found on download.pytorch.org" }
+          Write-Host "PyTorch for the bundle: $best"
+          "torch==$best" | Set-Content -Encoding ascii "$env:RUNNER_TEMP\torch-constraint.txt"
+          "PIP_CONSTRAINT=$env:RUNNER_TEMP\torch-constraint.txt" >> $env:GITHUB_ENV
       - run: python scripts/make_bundle.py --platform win_amd64 --python 3.12 --ort auto --out dist --with-training --python-runtime "${{ runner.temp }}\pbs\python" --vc-runtime "${{ steps.vc.outputs.dir }}"
       - name: PyTorch in the bundle (the GPU training installer carries the CUDA build of the same version)
         id: torchv
@@ -393,17 +410,20 @@ jobs:
           if (-not $t -or -not $tv) { throw "The bundle job did not say which PyTorch it carries" }
           $gpu = "$env:RUNNER_TEMP\gpu-training"
           New-Item -ItemType Directory -Force "$gpu\wheels" | Out-Null
-          # Builds with Blackwell (RTX PRO 6000, RTX 50) as well as Ada and Turing (RTX 6000 Ada, Quadro RTX 6000),
-          # oldest CUDA first: it needs the oldest driver. Windows driver minimums from NVIDIA's CUDA release notes.
-          $min = @{ "cu128" = "570.65"; "cu129" = "576.02"; "cu130" = "580.88" }
+          # Builds with Blackwell (RTX PRO 6000, RTX 50) as well as Ada and Turing (RTX 6000 Ada, Quadro RTX 6000): CUDA
+          # 12.8 or later. Oldest CUDA first: it needs the oldest driver. PyTorch publishes each version for a few CUDA
+          # versions only, so every one from 12.8 on is tried. Windows driver minimums from NVIDIA's CUDA release notes.
+          $cus = @("cu128", "cu129") + @(130..139 | ForEach-Object { "cu$_" })
+          $min = @{ "cu128" = "570.65"; "cu129" = "576.02" }
           $got = $null
-          foreach ($cu in "cu128", "cu129", "cu130") {
+          foreach ($cu in $cus) {
             python -m pip download --no-deps --only-binary=:all: --platform win_amd64 --python-version 3.12 --implementation cp `
               -d "$gpu\wheels" --index-url "https://download.pytorch.org/whl/$cu" "torch==$t+$cu" "torchvision==$tv+$cu"
             if ($LASTEXITCODE -eq 0) { $got = $cu; break }
             Get-ChildItem "$gpu\wheels" | Remove-Item -Force
           }
-          if (-not $got) { throw "No CUDA build of PyTorch $t / torchvision $tv for Windows (tried cu128, cu129, cu130)" }
+          if (-not $got) { throw "No CUDA build of PyTorch $t / torchvision $tv for Windows (tried $($cus -join ', '))" }
+          if (-not $min.ContainsKey($got)) { $min[$got] = "580.88" }     # CUDA 13.x
           $cuda = "$($got.Substring(2, 2)).$($got.Substring(4))"
           @{ torch = "$t+$got"; torchvision = "$tv+$got"; cuda = $cuda; min_driver = $min[$got] } | ConvertTo-Json | Set-Content -Encoding ascii "$gpu\gpu.json"
           Get-Content "$gpu\gpu.json"
