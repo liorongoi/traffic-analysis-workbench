@@ -1,0 +1,26 @@
+@page { size: A4; margin: 18mm 17mm 20mm 17mm; }
+html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+body { font-family: "DejaVu Sans", sans-serif; font-size: 9.6pt; line-height: 1.5; color: #1f2933; margin: 0; }
+h1 { font-size: 22pt; color: #13294b; margin: 0 0 4px; line-height: 1.2; }
+.sub { color: #52606d; font-size: 11pt; margin: 0 0 2px; }
+.meta { color: #52606d; font-size: 9.5pt; margin: 0 0 14px; }
+h2 { font-size: 13pt; color: #13294b; border-bottom: 1.5px solid #1f9e89; padding-bottom: 3px; margin: 20px 0 8px; break-after: avoid; }
+h3 { font-size: 10.5pt; color: #13294b; margin: 14px 0 6px; break-after: avoid; }
+p { margin: 0 0 7px; }
+ol, ul { margin: 0 0 8px; padding-left: 22px; }
+li { margin: 2px 0; }
+code { font-family: "DejaVu Sans Mono", monospace; font-size: 8.4pt; background: #eef2f6; padding: 1px 3px; border-radius: 2px; }
+pre { font-family: "DejaVu Sans Mono", monospace; font-size: 8.2pt; background: #eef2f6; border: 1px solid #dde3ea; border-radius: 3px;
+      padding: 8px 10px; margin: 6px 0 9px; white-space: pre-wrap; word-break: break-all; break-inside: avoid; line-height: 1.45; }
+pre code { background: none; padding: 0; font-size: inherit; }
+.note { background: #eaf6f3; border-left: 3px solid #1f9e89; padding: 7px 10px; margin: 8px 0 10px; break-inside: avoid; }
+.warn { background: #fdf3e6; border-left: 3px solid #d9822b; padding: 7px 10px; margin: 8px 0 10px; break-inside: avoid; }
+.new { display: inline-block; font-size: 7.5pt; font-weight: bold; color: #fff; background: #1f9e89; border-radius: 2px; padding: 0 4px; vertical-align: 1px; }
+table { border-collapse: collapse; width: 100%; margin: 6px 0 10px; font-size: 9pt; }
+th, td { border: 1px solid #d3dae2; padding: 4px 6px; text-align: left; vertical-align: top; }
+th { background: #e6ecf2; color: #13294b; }
+tr { break-inside: avoid; }
+.toc { columns: 1; margin-bottom: 4px; }
+.way { border: 1px solid #d3dae2; border-radius: 4px; padding: 8px 12px 4px; margin: 8px 0 12px; }
+.way h3 { margin-top: 2px; }
+.keep { break-inside: avoid; }
