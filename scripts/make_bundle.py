@@ -144,7 +144,7 @@ def main(argv=None) -> int:
         vc_runtime = [d.name for d in dlls]
     if a.python_installer:
         shutil.copy2(a.python_installer, tmp / Path(a.python_installer).name)
-    for f in ("install.ps1", "autostart.ps1", "install.sh", "INSTALL.txt"):
+    for f in ("install.ps1", "install-addons.ps1", "autostart.ps1", "install.sh", "INSTALL.txt"):
         shutil.copy2(ROOT / "packaging" / f, tmp / f)
     # The launch screen the LanePulse icon shows while the server starts (the Mac app's page), with its fonts taken
     # from the built web screens, so nothing is downloaded when it shows.

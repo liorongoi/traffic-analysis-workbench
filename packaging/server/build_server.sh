@@ -28,12 +28,12 @@ for card in "$ROOT"/models/*/*/model.json; do
   d="$(dirname "$card")"; rel="${d#"$ROOT/models/"}"
   mkdir -p "$PKG/models/$(dirname "$rel")"; cp -R "$d" "$PKG/models/$rel"
 done
-# The CUDA libraries shipped decide the oldest NVIDIA driver that can run them (Linux minimums from NVIDIA).
+# The CUDA libraries shipped decide the oldest NVIDIA driver that can run them (Linux minimums from NVIDIA). PyTorch
+# and ONNX Runtime can bring different CUDA runtimes (cu12 and CUDA 13): the newest one sets the driver every part needs.
 CUDA_MAJOR="$("$PY" -c 'import importlib.metadata as m
-for d in m.distributions():
-    n = (d.metadata["Name"] or "").lower()
-    if n.startswith("nvidia-cuda-runtime"):
-        print(d.version.split(".")[0]); break' || true)"
+v = [int(d.version.split(".")[0]) for d in m.distributions()
+     if (d.metadata["Name"] or "").lower().startswith("nvidia-cuda-runtime")]
+print(max(v) if v else "")' || true)"
 case "$CUDA_MAJOR" in
   11) MIN_DRIVER="450.80.02";; 12) MIN_DRIVER="525.60.13";; 13) MIN_DRIVER="580.65.06";; *) MIN_DRIVER="";;
 esac

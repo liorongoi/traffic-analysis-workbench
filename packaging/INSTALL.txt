@@ -72,3 +72,17 @@ GPU
   DirectML by itself. Force a build with -Ort cuda, -Ort directml or -Ort cpu.
 - Models run on an NVIDIA GPU when the CUDA build and a suitable driver are present, else on DirectML,
   else on the CPU. The missions page shows which is in use and why. Set TWB_ACCELERATOR=cpu in start.cmd to force the CPU.
+- Training on an NVIDIA GPU: LanePulse-Setup carries the processor-only PyTorch (the GPU build is about 3 GB and does
+  not fit in it), so training runs on the processor even when Settings lists the card. Run LanePulse-GPU-Training-
+  <version>.exe (same version, after LanePulse-Setup) to train on the GPU; it checks that PyTorch then sees the card and
+  says why if not (usually an NVIDIA driver too old for its CUDA). Later LanePulse updates keep it. Restart LanePulse
+  after it. Uninstalling it ("LanePulse GPU training" in Apps) puts the processor-only build back.
+- SAM 3.1 runs on the NVIDIA GPU too once its GPU model is added. It does not fit in the Setup, so it comes as a third
+  wizard, LanePulse-SAM3-GPU-<version>.exe, in the same release: run it after LanePulse-Setup (like
+  LanePulse-Detectors). It needs the CUDA build of ONNX Runtime (NVIDIA driver 580 or later); otherwise SAM 3.1 keeps
+  running on the processor and says why. It is removed on its own from Windows' installed apps.
+- One install for everything: put LanePulse-Detectors-<version>.exe, LanePulse-GPU-Training-<version>.exe and
+  LanePulse-SAM3-GPU-<version>.exe (or their downloaded .00x parts) in the same folder as LanePulse-Setup-<version>.exe.
+  After installing LanePulse, Setup runs each one it finds there by itself (the two GPU ones only on a computer with an
+  NVIDIA GPU) and lists the outcome on its last page; the log is logs\install-addons.log. Each can still be run on its
+  own later.

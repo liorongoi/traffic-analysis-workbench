@@ -15,7 +15,11 @@ import cv2
 import numpy as np
 import pytest
 
-pytest.importorskip("openvino")
+try:      # through LanePulse's own import, which keeps OpenVINO's usage reporting switched off
+    from trafficwb.sam3 import import_openvino
+    import_openvino()
+except ImportError:
+    pytest.skip("OpenVINO is not installed", allow_module_level=True)
 pytest.importorskip("onnx")
 pytest.importorskip("tokenizers")
 
@@ -310,3 +314,71 @@ def test_sam_labels_unreviewed_images_for_a_dataset_version(api):
                  headers=H1).json()["teacher"] == "sam3"
     assert c.put(f"/api/missions/{mid}/run-mode", json={"run_mode": "manual", "teacher": "gpt"},
                  headers=H1).status_code == 400
+
+
+# ---------- SAM 3.1 on an NVIDIA GPU (the ONNX pack on ONNX Runtime) ----------
+
+def _gpu_pack(root: Path) -> Path:
+    """The stand-in, as the GPU pack: the same graphs, run by ONNX Runtime."""
+    d = sam3_fake.build(root, name=sam3.GPU_PACK_NAME, version="onnx-test")
+    card = json.loads((d / "model.json").read_text())
+    card.update(runtime="onnxruntime", accelerator="cuda")
+    (d / "model.json").write_text(json.dumps(card))
+    return d
+
+
+@pytest.fixture
+def fresh(monkeypatch):
+    """engine() and available() keep state per process; each test starts without it."""
+    monkeypatch.setattr(sam3, "_shared", {})
+    monkeypatch.setattr(sam3, "_gpu_failed", {})
+    monkeypatch.setattr(sam3, "_verified", set())
+    monkeypatch.delenv("TWB_SAM3_DEVICE", raising=False)
+    monkeypatch.delenv("TWB_ACCELERATOR", raising=False)
+
+
+def test_the_onnx_pack_finds_what_the_openvino_pack_finds(tmp_path, eng):
+    pytest.importorskip("onnxruntime")
+    ort_eng = sam3.Sam3Engine(models.ModelPack.load(_gpu_pack(tmp_path)), "CPU")
+    a, b = eng.segment(road_image(), ["road", "nothing"]), ort_eng.segment(road_image(), ["road", "nothing"])
+    assert b["nothing"] == [] and len(b["road"]) == 1
+    assert b["road"][0].box == a["road"][0].box and abs(b["road"][0].score - a["road"][0].score) < 1e-4
+    assert (b["road"][0].mask() == a["road"][0].mask()).all()
+    d = sam3.Sam3Detector(ort_eng).describe()
+    assert d["runtime"]["engine"] == "onnxruntime" and d["providers"] == ["ONNX Runtime CPU"]
+
+
+def test_the_gpu_pack_is_used_when_cuda_runs_it(tmp_path, monkeypatch, fresh):
+    pytest.importorskip("onnxruntime")
+    sam3_fake.build(tmp_path)
+    _gpu_pack(tmp_path)
+    monkeypatch.setattr(sam3, "gpu_wanted", lambda: True)
+    monkeypatch.setattr(sam3, "GPU_DEVICE", "CPU")         # stands in for a GPU that works
+    e = sam3.engine(tmp_path)
+    assert e.pack.name == sam3.GPU_PACK_NAME and e.loaded
+    st = sam3.available(tmp_path)
+    assert st["installed"] and st["pack"]["name"] == sam3.GPU_PACK_NAME and st["gpu_note"] is None
+    assert sam3.engine(tmp_path) is e                       # shared, and loaded once
+    # The processor's own check does not hold SAM 3.1 back when the GPU runs it.
+    sam3.save_cpu_check(False, "SAM 3.1 does not run on this computer's processor.", tmp_path)
+    assert sam3.available(tmp_path)["installed"] is True
+
+
+def test_the_cpu_pack_is_used_when_cuda_does_not_start(tmp_path, monkeypatch, fresh):
+    pytest.importorskip("onnxruntime")
+    sam3_fake.build(tmp_path)
+    _gpu_pack(tmp_path)
+    monkeypatch.setattr(sam3, "gpu_wanted", lambda: True)   # but this ONNX Runtime has no CUDA, so CUDA fails
+    e = sam3.engine(tmp_path)
+    assert e.pack.name == sam3.PACK_NAME and e.runtime == "openvino"
+    st = sam3.available(tmp_path)
+    assert st["accelerator"] == "cpu" and "NVIDIA GPU" in st["gpu_note"] and st["pack"]["name"] == sam3.PACK_NAME
+    assert sam3.engine(tmp_path) is e                       # not tried again in this process
+
+
+def test_the_gpu_can_be_turned_off_for_sam(monkeypatch, fresh):
+    monkeypatch.setenv("TWB_ACCELERATOR", "cpu")
+    assert sam3.gpu_wanted() is False
+    monkeypatch.setenv("TWB_SAM3_DEVICE", "cpu")
+    monkeypatch.setenv("TWB_ACCELERATOR", "cuda")
+    assert sam3.gpu_wanted() is False

@@ -2522,8 +2522,9 @@ def create_app(data_root: Path | str, detector_factory: Callable | None = None,
         if env.get("state") == "ready":
             tr = {"yolox": env.get("yolox_weights") or [], "rf-detr": env.get("rfdetr_weights") or [],
                   **{a: v.get("weights") or [] for a, v in (env.get("detr") or {}).items()}}
-        out = hardware.summary(data_root, trainable=tr)
+        out = hardware.summary(data_root, trainable=tr, train_gpu=env.get("device_type") != "cpu")
         out["training"] = env.get("state")
+        out["train_note"] = env.get("gpu_note")
         return out
 
     @app.get("/api/hardware")
