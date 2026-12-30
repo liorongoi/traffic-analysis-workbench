@@ -1,0 +1,293 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>LanePulse server on an NVIDIA L40S: installation guide</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<h1>LanePulse server on an NVIDIA L40S</h1>
+<p class="sub">Installation guide: a Linux server (Red Hat or Ubuntu) with an NVIDIA L40S GPU and <b>no internet connection</b>, used from other computers through the web</p>
+<p class="meta">LanePulse 0.2.19 and later · L40S kit 2.2 (offline): <code>check-prerequisites.sh</code>, <code>install.sh</code>, <code>uninstall.sh</code> · December 2026</p>
+
+<h2>Contents</h2>
+<ol class="toc">
+<li>What you get</li><li>The server and the L40S</li><li>The kit and the install folder</li><li>Step 1: the NVIDIA driver</li>
+<li>Step 2: put the LanePulse package in the folder</li><li>Step 3: check the prerequisites</li><li>Step 4: install</li>
+<li>What the checks look at</li><li>The L40S tuning</li><li>Open LanePulse from other computers</li><li>Daily operation</li>
+<li>Training detectors on the L40S</li><li>Updates, backups and rollback</li><li>Uninstall</li><li>Troubleshooting</li><li>Quick reference</li>
+</ol>
+
+<div class="note"><b>In short.</b> The server needs no internet, and the kit never tries to go online. Copy the complete offline package (the kit and the LanePulse package together, about 10.6 GB) into one folder on the server, for example <code>/data/lanepulse</code>. Then, from that folder: <code>sudo bash check-prerequisites.sh</code> to see that the server is ready, <code>sudo bash install.sh</code> to install, and later <code>sudo bash uninstall.sh</code> to remove it again (your missions and results are kept). LanePulse is installed into that same folder. The rest of this guide explains each part and what to do when something is not right.</div>
+
+<h2>1. What you get</h2>
+<p>LanePulse runs on one Linux server with an NVIDIA L40S. Everyone else uses it from their own computer through Chrome, Edge or Firefox; nothing is installed on those computers.</p>
+<ul>
+<li><b>Three scripts.</b> <code>check-prerequisites.sh</code> checks the server, the L40S and the package and changes nothing. <code>install.sh</code> installs whichever LanePulse version is in its folder, into that folder, as a service; it installs the NVIDIA driver when asked, tunes LanePulse for the L40S and proves from inside LanePulse that the GPU works. <code>uninstall.sh</code> removes it again and keeps your data unless you choose to delete it.</li>
+<li><b>Everything LanePulse needs is in its package</b>: its own Python, PyTorch, NVIDIA's CUDA 12 and cuDNN libraries, and every detector (SAM 3.1, RF-DETR, YOLOX, D-FINE, RT-DETRv2, the licence-plate finder and reader, the indoor/outdoor sorter) plus the starting weights for training. The CUDA Toolkit is <b>not</b> needed. The server needs only the NVIDIA driver.</li>
+<li>LanePulse runs as a background service. It starts when the server boots and restarts by itself if it stops.</li>
+<li>Your data (missions, results, evidence), backups and models are kept apart from the program. Updating, rolling back or removing the program never touches them.</li>
+</ul>
+
+<h2>2. The server and the L40S</h2>
+<table>
+<tr><th style="width:15%">Part</th><th style="width:28%">Recommended</th><th>Why</th></tr>
+<tr><td>GPU</td><td>NVIDIA L40S, 48 GB (Ada Lovelace)</td><td>Runs the detectors, SAM 3.1 and training. 48 GB holds every detector, SAM 3.1 and a training run at the same time.</td></tr>
+<tr><td>Chassis</td><td>A server certified by its maker for the L40S</td><td>The L40S has no fan of its own: it needs the strong front-to-back airflow of a certified chassis. It draws up to 350 W through one 16-pin (CEM5 / 12VHPWR) power connector.</td></tr>
+<tr><td>Slot</td><td>PCIe Gen 4 x16, directly or on a full-width riser</td><td>A narrower slot slows the video frames on their way to the GPU. The installer shows the link width.</td></tr>
+<tr><td>Processor</td><td>16 cores or more (Intel Xeon or AMD EPYC)</td><td>Video is decoded on the CPU, about 4 cores for each video piece analysed side by side. More cores let the L40S work on more pieces at once.</td></tr>
+<tr><td>Memory</td><td>64 GB RAM (32 GB minimum to keep the L40S busy)</td><td>Analysis, SAM 3.1 and training side by side. The installer uses about 8 GB for each video piece analysed side by side.</td></tr>
+<tr><td>System disk</td><td>NVMe SSD, 500 GB or more</td><td>The operating system, LanePulse (about 15 GB per installed version, two are kept), the database.</td></tr>
+<tr><td>Data disk</td><td>SSD or RAID, several TB</td><td>Videos, crops, clips, results. Give it to LanePulse with <code>--data</code>.</td></tr>
+<tr><td>Backups</td><td>A separate disk or network storage</td><td>Backups must not sit on the same disk as the data (<code>--backups</code>).</td></tr>
+<tr><td>Network</td><td>1 Gb/s or faster; 10 Gb/s if videos come from network storage</td><td>Camera files, and the people using LanePulse.</td></tr>
+</table>
+<div class="note"><b>BIOS/UEFI settings for the L40S:</b> turn on <b>Above 4G Decoding</b> (also called "MMIO above 4 GB" or "Large BAR") and, if offered, <b>Resizable BAR</b>. Set the PCIe slot of the GPU to <b>Gen 4</b> or Auto. Leave Secure Boot as it is on Ubuntu; on Red Hat, see section 4.</div>
+
+<h2>3. The kit and the install folder</h2>
+<p>The kit is one folder. Put it, and the LanePulse server package you want to install, in the folder where LanePulse should live, for example <code>/data/lanepulse</code>, and run the scripts from there. LanePulse is installed into the same folder:</p>
+<table>
+<tr><th style="width:42%">In /data/lanepulse</th><th>What it is</th></tr>
+<tr><td><code>check-prerequisites.sh</code>, <code>install.sh</code>, <code>uninstall.sh</code>, <code>lib/</code></td><td>The kit. Keep <code>lib/</code> next to the scripts.</td></tr>
+<tr><td><code>lanepulse-server-0.2.19-linux-x86_64.tar.gz</code> (or its pieces <code>.001</code> to <code>.006</code>) and <code>SHA256SUMS</code></td><td>The LanePulse version to install. You put it here (section 5).</td></tr>
+<tr><td><code>lanepulse-0.2.19/</code>, <code>current</code>, <code>previous</code></td><td>The installed program (about 12 GB per version). <code>current</code> points to the running version, <code>previous</code> to the one before, for rollback.</td></tr>
+<tr><td><code>data/</code></td><td>Your missions, results and evidence.</td></tr>
+<tr><td><code>models/</code>, <code>backups/</code>, <code>logs/</code></td><td>Detector models (including the ones you train), backups, and LanePulse's log.</td></tr>
+<tr><td><code>install.log</code>, <code>uninstall.log</code>, <code>prerequisites-report.txt</code></td><td>What the scripts showed, to send to whoever helps you.</td></tr>
+</table>
+<p>Data, backups and models can go elsewhere with <code>--data</code>, <code>--backups</code> and <code>--models</code> (backups belong on another disk). <code>--prefix DIR</code> installs into another folder than the kit's.</p>
+<h3>Two ways to run it</h3>
+<ul>
+<li><b>With sudo (recommended):</b> <code>sudo bash install.sh</code>. LanePulse becomes a system service, run by its own <code>lanepulse</code> account that may use the GPU; it starts when the server boots. The firewall is opened to your network, GPU persistence mode is turned on, and on Red Hat the files are labelled for SELinux, which stays enforcing. Its settings file is <code>/etc/lanepulse/lanepulse.conf</code>. Commands that change it need sudo (<code>sudo lanepulse restart</code>). Every folder above the install folder must let other accounts pass through (<code>chmod o+x</code>); the prerequisite check tells you if not.</li>
+<li><b>Without sudo:</b> <code>bash install.sh</code>. LanePulse runs as you; nothing else on the system changes. You must be able to write to the folder. Whatever needs the administrator (the driver, GPU access, the firewall, start at boot) is listed, ready to send. The settings file is <code>/data/lanepulse/lanepulse.conf</code>.</li>
+</ul>
+<p>Use the same way for all three scripts. Before you start, you also need: Ubuntu Server 22.04 or 24.04, or Red Hat Enterprise Linux / Rocky / AlmaLinux 8 or 9, up to date; a fixed IP address for the server; about 45 GB free in the install folder while installing (about 15 GB stays used per version), plus room for your data. <b>No internet is needed on the server, and none is used:</b> the check, install and uninstall work only from the files in the folder.</p>
+<h3>System packages on a server without internet</h3>
+<p>Red Hat installs everything LanePulse needs by default. If a check asks for a system package (for example <code>gcc</code>, <code>make</code> and <code>kernel-devel</code> for the driver, or <code>policycoreutils-python-utils</code> for SELinux), install it from the <b>Red Hat installation DVD/ISO of the same release</b> as the server, used as a local repository:</p>
+<pre>sudo mkdir -p /mnt/rhel-dvd
+sudo mount -o loop,ro rhel-9.6-x86_64-dvd.iso /mnt/rhel-dvd       (or the DVD itself: /dev/sr0)
+sudo dnf --disablerepo='*' --repofrompath=dvd1,/mnt/rhel-dvd/BaseOS \
+     --repofrompath=dvd2,/mnt/rhel-dvd/AppStream --nogpgcheck install gcc make kernel-devel-$(uname -r)
+sudo umount /mnt/rhel-dvd</pre>
+<p>Or use your organisation's Red Hat Satellite or local mirror if the server has one (then a plain <code>sudo dnf install ...</code> works), or download the <code>.rpm</code> files on another computer from the Red Hat Customer Portal and put them into <code>/data/lanepulse/drivers/</code>: <code>install.sh --install-driver</code> installs them first. <code>kernel-devel</code> must match the running kernel exactly (<code>uname -r</code>); if the server was updated after it was installed, take it from the same place as that update.</p>
+
+<h2>4. Step 1: the NVIDIA driver</h2>
+<p>LanePulse 0.2.19 brings its own CUDA libraries in two versions: PyTorch (training) is built for CUDA 12.8, which runs on driver 525.60.13 or newer, and ONNX Runtime 1.32 (the vehicle and plate detectors) is built for CUDA 13, which needs driver <b>580.65.06 or newer</b>. With an older driver the detectors quietly run on the CPU, many times slower. So use the <b>580 data-centre driver</b> (NVIDIA's long-term-support branch for data-centre GPUs, supported for years) or newer. First see whether one is already there:</p>
+<pre>nvidia-smi</pre>
+<p>If it shows <b>NVIDIA L40S</b> and a <b>Driver Version</b> of 580.65 or newer, go to step 2.</p>
+
+<p>Otherwise (no driver, or one older than 580.65), install it offline:</p>
+<ol>
+<li>On a computer with internet, open <b>nvidia.com/Download/index.aspx</b>, choose Data Center / Tesla, L-Series, NVIDIA L40S, Linux 64-bit, and download the 580 driver as a <code>.run</code> file, e.g. <code>NVIDIA-Linux-x86_64-580.196.11.run</code>.</li>
+<li>Copy it into <code>/data/lanepulse/drivers/</code>. The prerequisite check then shows whether the server also has <code>gcc</code>, <code>make</code> and <code>kernel-devel</code> for its running kernel; install those offline (section 3), or put their <code>.rpm</code> files into <code>drivers/</code> too.</li>
+<li><code>sudo bash install.sh --install-driver</code>, then <code>sudo reboot</code>. It installs NVIDIA's open kernel modules (recommended for the L40S), keeps the open-source <code>nouveau</code> driver away from the card and turns on the persistence daemon. A driver installed this way must be installed again after each kernel update.</li>
+</ol>
+<div class="warn"><b>Red Hat with Secure Boot on:</b> the driver built on the server is not signed, so it will not load after the reboot. Either enrol a signing key (NVIDIA Driver Installation Guide, "Secure Boot"), or turn Secure Boot off in the BIOS. The installer warns when Secure Boot is on.</div>
+<p>After the reboot, <code>nvidia-smi</code> must list the NVIDIA L40S. The L40S does not use NVLink, so <b>Fabric Manager is not needed</b>.</p>
+
+<h2>5. Step 2: put the LanePulse package in the folder</h2>
+<p><code>install.sh</code> installs the LanePulse version it finds in its own folder (or in the folder you run it from). The package is about 10 GB, either as one file, <code>lanepulse-server-&lt;version&gt;-linux-x86_64.tar.gz</code>, or as the pieces <code>.001</code>, <code>.002</code>, ... from the Releases page (GitHub allows at most 2 GB per file). Leave them as they are: the scripts join and check them; do not unpack them yourself. If the folder holds several versions, the newest is installed; <code>--version 0.2.19</code> picks another.</p>
+<div class="way"><h3>The complete offline package (recommended)</h3>
+<p>The folder <code>LanePulse-L40S-offline-&lt;version&gt;</code> (for example 0.2.22) holds everything: the kit, this guide, the LanePulse package of that version (one 10.6 GB file, or its six pieces) and <code>SHA256SUMS</code>. Copy the <b>contents</b> of that folder to <code>/data/lanepulse</code> on the server, from a Mac or Linux computer:</p>
+<pre>scp -r LanePulse-L40S-offline-0.2.22/*  YOURUSER@SERVER:/data/lanepulse/</pre>
+<p>or with a USB disk formatted <b>exFAT</b> or NTFS (FAT32 cannot hold files over 4 GB), or with WinSCP from Windows. Then check that the package arrived with its full size:</p>
+<pre>ls -l /data/lanepulse/lanepulse-server-*-linux-x86_64.tar.gz*</pre>
+<p>Each size must match the release page (for 0.2.19: the whole file is 10,586,239,434 bytes). The check verifies every byte against <code>SHA256SUMS</code> anyway.</p></div>
+<div class="way"><h3>Or put the package together yourself</h3>
+<p>On a computer with internet, open the LanePulse <b>Releases</b> page (github.com/liorongoi/traffic-analysis-workbench/releases), pick the version, and download its <code>lanepulse-server-…-linux-x86_64.tar.gz.00N</code> files and <code>SHA256SUMS</code>. A file you already joined, <code>lanepulse-server-0.2.19-linux-x86_64.tar.gz</code>, works just as well. Copy them next to the kit on the server.</p></div>
+<p>If anything is missing, the check and the install list the exact file names that are missing and stop; nothing is fetched from the internet.</p>
+<p>Keep <code>SHA256SUMS</code> next to the package: for a version this kit does not know yet, it is how every byte is checked. For 0.2.18 and 0.2.19 the fingerprints are built into the kit.</p>
+
+<h2>6. Step 3: check the prerequisites</h2>
+<pre>cd /data/lanepulse
+sudo bash check-prerequisites.sh       (or without sudo, if you will install without sudo)</pre>
+<p>It changes nothing. In five parts it checks the server (processor, operating system, memory, CPU cores, shared memory, open-files limit, systemd), the L40S and its driver (section 8), the install folder (can it be written, can the service account reach it, is another LanePulse installed elsewhere), free space, the port, start after a reboot and the firewall, and the LanePulse package in the folder: that no piece is missing and that every byte is right (<code>--quick</code> skips the byte check, which takes a few minutes).</p>
+<p>It ends with one of three results, and lists what to ask the administrator:</p>
+<table>
+<tr><th style="width:28%">Result</th><th>Meaning</th></tr>
+<tr><td><b>READY</b></td><td>Install now.</td></tr>
+<tr><td><b>READY WITH WARNINGS</b></td><td>LanePulse can be installed; the warnings say what would make it faster or safer (more memory, persistence mode, a bigger data disk).</td></tr>
+<tr><td><b>NOT READY</b></td><td>Fix the [FAIL] lines first, e.g. an NVIDIA driver older than 580.65, no access to the GPU, too little disk, the port in use, a damaged package.</td></tr>
+</table>
+<p>The whole report is saved as <code>prerequisites-report.txt</code> in the folder. Options: <code>--port N</code>, <code>--data DIR</code>, <code>--prefix DIR</code>, <code>--version X.Y.Z</code>, <code>--quick</code>.</p>
+
+<h2>7. Step 4: install</h2>
+<pre>cd /data/lanepulse
+sudo bash install.sh          (or: bash install.sh, without sudo)</pre>
+<p>It first runs the same checks as <code>check-prerequisites.sh</code>. With sudo it also fixes what it safely can: GPU persistence mode on, compute mode Default.</p>
+<p>It takes about 15 minutes. The screen shows <b>[ OK ]</b>, <b>[WARN]</b>, <b>[INFO]</b> or <b>[FAIL]</b> for every check, in six stages, then tunes and tests:</p>
+<table>
+<tr><th style="width:6%">#</th><th style="width:28%">Stage</th><th>What happens</th></tr>
+<tr><td>1</td><td>Checking this server</td><td>Processor, operating system, kernel, C library, tools, memory, CPU cores.</td></tr>
+<tr><td>2</td><td>The L40S and its driver</td><td>Section 7.</td></tr>
+<tr><td>3</td><td>Folder, disk, port and start-up</td><td>First you <b>choose the web port</b> (below). Then the install folder, free space for the program, unpacking and your data, and that LanePulse can start after a reboot.</td></tr>
+<tr><td>4</td><td>The package</td><td>Finds the newest version in the folder (whole file or all its pieces), and says whether this is a new install, an update or a repair.</td></tr>
+<tr><td>5</td><td>Checking the package</td><td>Every piece against its own fingerprint (SHA-256), then the whole package. A damaged piece is named, so only that one needs copying again.</td></tr>
+<tr><td>6</td><td>Installing</td><td>Unpacks into <code>.unpack</code> in the folder, checks every file in the package, installs it into the folder, runs a small mission end to end offline, backs up your data (on an update), switches to the new version and starts it.</td></tr>
+<tr><td>+</td><td>L40S tuning and GPU proof</td><td>Section 9, then tests the GPU from inside LanePulse: PyTorch and the detectors must both see the L40S, and a half-precision speed test must reach the L40S's normal range.</td></tr>
+</table>
+<h3>Choosing the port</h3>
+<p>In stage 3 the installer looks which of the usual web ports are free on this server and lets you pick one:</p>
+<pre>  Choose the web port for LanePulse (people open http://&lt;this server&gt;:PORT). These are free now:
+      1) 8765   (recommended)
+      2) 8780
+      3) 8080
+      ...
+     or type any other port number from 1024 to 65535.
+  Your choice [Enter = 8765]:</pre>
+<p>Type the number from the list, or any port number, or just press Enter. A port another program uses is refused. On an update, the port LanePulse used before is offered first. With <code>--port N</code> nothing is asked; with <code>--yes</code> (or no keyboard) the first one in the list is taken. The prerequisite check lists the free ports too. The firewall is opened for the port you choose.</p>
+<p>At the end it prints the two things you need. Write them down:</p>
+<pre>LanePulse 0.2.19 is installed in /data/lanepulse and running on the L40S.
+  Open it from another computer:   http://192.168.1.20:8765
+  Password (asked once by the browser):   ab12-cd34-ef56</pre>
+<p>If a check fails, the installer asks whether to install anyway (LanePulse works on the CPU, only much more slowly) or stops; with <code>--yes</code> it never asks and stops on any problem. Everything shown is also written to <code>install.log</code> in the folder. Send that file to whoever helps you.</p>
+
+<h3>Options</h3>
+<table>
+<tr><th style="width:30%">Option</th><th>What it does</th></tr>
+<tr><td><code>--version X.Y.Z</code></td><td>Install this version, when the folder holds more than one.</td></tr>
+<tr><td><code>--install-driver</code></td><td>With sudo: install the NVIDIA 580 driver if it is missing or older than 580.65, then ask for a reboot.</td></tr>
+<tr><td><code>--data DIR</code>, <code>--backups DIR</code>, <code>--models DIR</code></td><td>Keep missions and results, backups, or models outside the folder, e.g. <code>--backups /backup/lanepulse</code>.</td></tr>
+<tr><td><code>--prefix DIR</code></td><td>Install into another folder than the kit's.</td></tr>
+<tr><td><code>--port N</code></td><td>Use this web port and do not ask (otherwise you choose from the free ports).</td></tr>
+<tr><td><code>--allow-from CIDR</code></td><td>Which network may open it, e.g. <code>10.0.0.0/8</code>, or <code>any</code>. Default: the server's own network.</td></tr>
+<tr><td><code>--video-workers N</code></td><td>Video pieces analysed side by side for new missions: 1, 2, 3, 4, 6 or 8 (section 9).</td></tr>
+<tr><td><code>--no-tuning</code></td><td>Install only; keep LanePulse's own default settings.</td></tr>
+<tr><td><code>--speed-check</code></td><td>At the end, time the detector on the L40S (about 2 minutes); the report goes to <code>logs/speed-check.txt</code>.</td></tr>
+<tr><td><code>--work DIR</code></td><td>Where the package is unpacked while installing (needs about 25 GB; default <code>.unpack</code> in the folder).</td></tr>
+<tr><td><code>--yes</code></td><td>Never ask; stop on any problem. For unattended installs.</td></tr>
+</table>
+<p>Settings given once are kept: running <code>install.sh</code> again later (to update or repair) needs no options.</p>
+
+<h2>8. What the checks look at on the L40S</h2>
+<table>
+<tr><th style="width:24%">Check</th><th style="width:28%">Good</th><th>If not</th></tr>
+<tr><td>GPU found</td><td>NVIDIA L40S, about 46,000 MiB usable</td><td>Another GPU: LanePulse still works; the tuning is applied with care. A virtual-GPU slice (e.g. L40S-24Q): works with a valid licence; a C (compute) profile of 24 GB or more is recommended.</td></tr>
+<tr><td>Driver</td><td>580.65.06 or newer (the 580 branch)</td><td>Older: FAIL. 525.60.13 to 580.65: training uses the GPU, but the detectors run on the CPU. Older than 525.60.13: everything on the CPU.</td></tr>
+<tr><td>Persistence mode</td><td>On</td><td>Full set-up: turned on (<code>nvidia-persistenced</code>). Own account: the administrator is asked.</td></tr>
+<tr><td>Compute mode</td><td>Default</td><td>Exclusive or Prohibited stop training and analysis sharing the GPU. Full set-up: set to Default.</td></tr>
+<tr><td>Temperature</td><td>Below 85 °C</td><td>Check the chassis airflow.</td></tr>
+<tr><td>Power limit</td><td>350 W (the L40S maximum)</td><td>A lower limit slows it; the installer shows the command to raise it.</td></tr>
+<tr><td>PCIe link</td><td>x16, Gen 4</td><td>Narrower: the card may be in a narrower slot or riser.</td></tr>
+<tr><td>Slow-down</td><td>No thermal or power-brake slow-down</td><td>Check cooling and the 16-pin power cable.</td></tr>
+<tr><td>GPU access</td><td>Your user (or the lanepulse service account) can open <code>/dev/nvidia*</code></td><td>The administrator adds the user to the <code>video</code> (and <code>render</code>) group.</td></tr>
+<tr><td>Inside LanePulse</td><td>PyTorch and ONNX Runtime both really run on the GPU (a small model is run there, not only looked up); about 250-350 TFLOPS half precision</td><td>FAIL with the error shown. Below 150 TFLOPS: WARN; check cooling, power and slot.</td></tr>
+</table>
+
+<h2>9. The L40S tuning</h2>
+<p>After installing, the installer adds a marked block to LanePulse's settings file (<code>/etc/lanepulse/lanepulse.conf</code>, or <code>/data/lanepulse/lanepulse.conf</code> without sudo) and restarts LanePulse. Each run of the installer writes the block again, so it survives updates.</p>
+<table>
+<tr><th style="width:36%">Setting</th><th>What it does</th></tr>
+<tr><td><code>TWB_ACCELERATOR="cuda"</code></td><td>The detectors go to the L40S first; the CPU only if the GPU fails. (<code>auto</code> when no working GPU was found.)</td></tr>
+<tr><td><code>PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True"</code></td><td>Training (and SAM 3.1, in packages where it runs on the GPU) grows its GPU memory in place instead of fragmenting the 48 GB, so long training runs do not run out of memory.</td></tr>
+<tr><td><code>CUDA_MODULE_LOADING="LAZY"</code></td><td>Only the CUDA code actually used is loaded: faster start, less GPU memory.</td></tr>
+<tr><td><code>CUDA_DEVICE_ORDER="PCI_BUS_ID"</code>, <code>CUDA_VISIBLE_DEVICES="0"</code></td><td>LanePulse uses GPU 0, numbered as in <code>nvidia-smi</code>. On a server with several GPUs, change the number to give LanePulse another one.</td></tr>
+</table>
+<p><b>Video pieces side by side.</b> Long recordings are cut into 5-minute pieces that are analysed at the same time on the GPU, sharing one loaded detector, and joined at the cuts so every vehicle is counted once. The L40S has room for many pieces; what limits it is the CPU decoding the video (about 4 cores per piece) and memory (about 8 GB per piece). The installer sets new missions to <b>cores ÷ 4</b>, at most memory ÷ 8, between 2 and 8. For example, 16 cores and 64 GB give 4, and 32 cores and 128 GB give 8. It only changes LanePulse's built-in value of 1: if you have chosen your own in LanePulse, it is kept. Change it in LanePulse under <b>Settings › Video › Analyse side by side</b>, per mission in the mission wizard, or with <code>--video-workers N</code>.</p>
+<p>Watch the L40S while a video is analysed with <code>lanepulse status</code> or <code>nvidia-smi dmon -s u</code>. If the GPU stays below about 60% busy and the CPU is not full, more pieces side by side will help; if the CPU is full, fewer.</p>
+
+<h2>10. Open LanePulse from other computers</h2>
+<ol>
+<li>On your own computer, open the address the installer printed, e.g. <code>http://192.168.1.20:8765</code>, in Chrome, Edge or Firefox.</li>
+<li>Type the password it printed. The browser asks once. Choose your own with the key icon at the top right.</li>
+</ol>
+<p><b>Forgotten password:</b> on the server, <code>sudo lanepulse password</code> (own account: <code>lanepulse password</code>) sets a new one.</p>
+<p><b>Firewall.</b> With the full set-up the installer opens TCP port 8765 (and UDP 8766, used by other LanePulse computers to find the server) to the server's own network only. Installed under your own account, it prints the exact command for the administrator. For reference:</p>
+<pre># Ubuntu (ufw)
+sudo ufw allow from 192.168.1.0/24 to any port 8765 proto tcp
+# Red Hat (firewalld)
+sudo firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source address="192.168.1.0/24" port port="8765" protocol="tcp" accept'
+sudo firewall-cmd --reload</pre>
+<p>Put your own network in place of 192.168.1.0/24. Never open the port to the whole internet.</p>
+<p><b>Using a DNS name</b> instead of the IP address: add <code>TWB_ALLOWED_HOSTS="lanepulse.example.local"</code> to the settings file, then restart LanePulse.</p>
+
+<h2>11. Daily operation</h2>
+<table>
+<tr><th style="width:38%">Command</th><th>What it does</th></tr>
+<tr><td><code>lanepulse status</code></td><td>Is it running, at which address and version, how busy the L40S is and how much of its memory is used.</td></tr>
+<tr><td><code>lanepulse logs</code></td><td>Follow what it is doing (Ctrl+C to stop watching).</td></tr>
+<tr><td><code>sudo lanepulse restart</code> | <code>stop</code> | <code>start</code></td><td>Restart, stop or start it (own account: without sudo).</td></tr>
+<tr><td><code>sudo lanepulse password</code></td><td>Set a new password.</td></tr>
+<tr><td><code>sudo lanepulse backup</code></td><td>Back up the data now.</td></tr>
+<tr><td><code>sudo lanepulse speed-check</code></td><td>Time the detectors on the L40S.</td></tr>
+<tr><td><code>sudo lanepulse import-model ZIP</code></td><td>Add a trained model.</td></tr>
+<tr><td><code>sudo bash /data/lanepulse/uninstall.sh</code></td><td>Remove LanePulse; your data is kept (section 14). <code>sudo lanepulse uninstall</code> does the same.</td></tr>
+<tr><td><code>lanepulse help</code></td><td>Everything else.</td></tr>
+</table>
+<p>If <code>lanepulse</code> is "command not found" after an install under your own account, log out and in once.</p>
+
+<h2>12. Training detectors on the L40S</h2>
+<p>On a mission's <b>Learning</b> tab, press <b>Train</b>. Training runs on the L40S with mixed precision; PyTorch and the starting weights are in the package, so nothing is downloaded. 48 GB is enough to keep analysing videos while it trains.</p>
+<p>From the command line the L40S can take larger batches than the default of 16 images per step, which trains faster:</p>
+<pre>sudo lanepulse train &lt;dataset folder exported from the Learning tab&gt; --epochs 40 --batch 32
+sudo lanepulse import-model /data/lanepulse/trained/&lt;the new .zip&gt;</pre>
+<p>For larger detectors (RF-DETR medium, D-FINE large, YOLOX l or x) keep the batch at 16. Then compare and promote the new model on the Learning tab.</p>
+
+<h2>13. Updates, backups and rollback</h2>
+<p><b>Update:</b> put the new version's package (whole file or pieces, with its <code>SHA256SUMS</code>) into <code>/data/lanepulse</code> and run <code>sudo bash install.sh</code> again (the same way as the first time). It installs the newest version in the folder: it backs up your data first, installs next to the running version, checks it, switches, and re-applies the L40S tuning. Missions, results and trained models are kept. Then you may delete the old version's package files.</p>
+<p><b>Rollback:</b> <code>sudo lanepulse rollback</code> goes back to the previous version.</p>
+<p><b>Backups:</b> <code>sudo lanepulse backup</code>, and one is made automatically before each update. Keep the backup folder on another disk (<code>--backups</code>).</p>
+<p><b>Driver updates:</b> copy a newer 580 <code>.run</code> file into <code>drivers/</code> and run <code>sudo bash install.sh --install-driver</code> again; do the same after every kernel update. Reboot, then check with <code>lanepulse status</code>.</p>
+
+<h2>14. Uninstall</h2>
+<pre>cd /data/lanepulse
+sudo bash uninstall.sh --dry-run     shows what would be removed and kept; changes nothing
+sudo bash uninstall.sh               removes the program, keeps your data</pre>
+<p>It shows what it will do and asks you to type <b>yes</b>. It stops LanePulse and removes its service and start at boot, the <code>lanepulse</code> command, the firewall rule it opened, the SELinux labels, the program (<code>lanepulse-&lt;version&gt;/</code>, <code>current</code>, <code>previous</code>), its logs and its settings.</p>
+<p><b>Kept:</b> <code>data/</code> (missions, results, evidence), <code>models/</code> (including detectors you trained) and <code>backups/</code>; the kit and the package files in the folder; the NVIDIA driver. Running <code>install.sh</code> again picks the kept data up as it was, even if it was outside the folder.</p>
+<div class="warn"><b>Deleting the data too.</b> <code>sudo bash uninstall.sh --purge</code> also deletes the data, the models and the backups, and the <code>lanepulse</code> service account. It cannot be undone, so it asks you to type <b>DELETE</b>. <code>--keep-backups</code> keeps the backups; <code>--backup</code> takes one last backup first (and then keeps the backups). It also works after a plain uninstall, to delete the data that was kept. For an unattended purge: <code>--purge --yes-delete-data</code>. For safety it never deletes the install folder itself, a folder holding the kit, or a system folder.</div>
+<p>Options: <code>--dry-run</code>, <code>--purge</code>, <code>--keep-backups</code>, <code>--backup</code>, <code>--prefix DIR</code>, <code>--yes</code>. Everything shown is written to <code>uninstall.log</code>. An install made without sudo is removed without sudo, by the same user. To remove the kit itself afterwards, delete the folder by hand.</p>
+
+<h2>15. Troubleshooting</h2>
+<table>
+<tr><th style="width:34%">Message or symptom</th><th>What to do</th></tr>
+<tr><td>"No working NVIDIA driver"</td><td>Copy the 580 <code>.run</code> file into <code>drivers/</code>, run <code>sudo bash install.sh --install-driver</code>, reboot (section 4).</td></tr>
+<tr><td><code>nvidia-smi</code> says "couldn't communicate with the NVIDIA driver" after the driver install</td><td>Reboot. On Red Hat with Secure Boot on, the unsigned driver is refused: see section 4. Check <code>lsmod | grep nvidia</code>.</td></tr>
+<tr><td>The L40S is not listed by <code>nvidia-smi</code> but <code>lspci | grep -i nvidia</code> shows it</td><td>Turn on Above 4G Decoding in the BIOS; check the 16-pin power cable; reseat the card.</td></tr>
+<tr><td>"Your user cannot open the GPU"</td><td><code>sudo usermod -aG video,render YOURUSER</code>, then log out and in.</td></tr>
+<tr><td>"The detectors (ONNX Runtime) cannot use the GPU"</td><td>Almost always a driver older than 580.65.06 (the detectors need CUDA 13). Update the driver (section 4), reboot, run the installer again.</td></tr>
+<tr><td>"PyTorch inside LanePulse cannot use the GPU"</td><td>The driver is older than 525.60.13, or GPU access is missing. Update the driver; run the installer again.</td></tr>
+<tr><td>Half-precision speed below 150 TFLOPS, or "slowing itself down"</td><td>Cooling (chassis fans, airflow), power limit (<code>sudo nvidia-smi -pl 350</code>), PCIe slot width.</td></tr>
+<tr><td>"Compute mode is Exclusive_Process"</td><td><code>sudo nvidia-smi -c DEFAULT</code>.</td></tr>
+<tr><td>"The LanePulse service account cannot pass through …"</td><td><code>sudo chmod o+x</code> on the folders it names (for example <code>/data</code>).</td></tr>
+<tr><td>"Another LanePulse is installed in …"</td><td>Uninstall that one first (from its own folder; its data is kept), or install this one with another <code>--port</code>.</td></tr>
+<tr><td>"No LanePulse server package in …"</td><td>Copy the files the message lists (whole file or all pieces, and <code>SHA256SUMS</code>) into the folder (section 5).</td></tr>
+<tr><td>"... needs: gcc make kernel-devel-…"</td><td>Install them offline from the Red Hat DVD/ISO, or put their <code>.rpm</code> files into <code>drivers/</code> (section 3).</td></tr>
+<tr><td>"Free space ... GB"</td><td>Free disk space, or install the data elsewhere with <code>--data</code> and unpack elsewhere with <code>--work</code>.</td></tr>
+<tr><td>"Port … is already used"</td><td>Choose another port from the installer's list (or <code>--port 8780</code>) and use that number in the browser.</td></tr>
+<tr><td>"piece ... is damaged" or "SHA-256 does not match"</td><td>Copy that piece (or all of them) again. Sizes: pieces 1 to 5 are 1,992,294,400 bytes, piece 6 is 624,767,434 bytes.</td></tr>
+<tr><td>The browser cannot open the page</td><td>The firewall blocks the port (section 10), or the address is wrong (<code>lanepulse status</code> shows it).</td></tr>
+<tr><td>LanePulse does not come back after a reboot (own account)</td><td><code>sudo loginctl enable-linger YOURUSER</code>.</td></tr>
+</table>
+
+<h3>Message for the administrator (installs without sudo)</h3>
+<pre>Hi, I am installing LanePulse (a GPU video-analysis web app) in /data/lanepulse on &lt;server&gt;,
+as my normal user. Please make sure that:
+ 1. The NVIDIA driver for the L40S is installed: the 580 data-centre driver, 580.65.06 or newer; nvidia-smi works.
+ 2. My user &lt;user&gt; can use the GPU (sudo usermod -aG video,render &lt;user&gt;).
+ 3. GPU persistence mode is on (sudo systemctl enable --now nvidia-persistenced).
+ 4. /data/lanepulse is mine to write to, with about 100 GB free or more for videos.
+ 5. TCP port 8765 is open in the firewall to our office network (not to the internet).
+ 6. sudo loginctl enable-linger &lt;user&gt;   so LanePulse starts again after a reboot.
+Or simply run, once:  cd /data/lanepulse &amp;&amp; sudo bash check-prerequisites.sh   (it changes nothing). Thanks!</pre>
+
+<h2>16. Quick reference</h2>
+<pre># Driver older than 580.65 (only then): put NVIDIA-Linux-x86_64-580.*.run in drivers/
+cd /data/lanepulse
+sudo bash install.sh --install-driver
+sudo reboot
+
+# Check, install
+cd /data/lanepulse
+sudo bash check-prerequisites.sh
+sudo bash install.sh
+sudo bash install.sh --backups /backup/lanepulse --allow-from 10.0.0.0/8
+
+# Update: put the new package in /data/lanepulse, then
+sudo bash install.sh
+
+# Uninstall
+sudo bash uninstall.sh --dry-run
+sudo bash uninstall.sh                           # keeps data, models, backups
+sudo bash uninstall.sh --purge                   # deletes them too (type DELETE)
+
+# Every day
+lanepulse status     lanepulse logs     sudo lanepulse restart     sudo lanepulse password
+nvidia-smi           nvidia-smi dmon -s u</pre>
+<p>Files (installed with sudo): program <code>/data/lanepulse/current</code>, data <code>/data/lanepulse/data</code>, settings <code>/etc/lanepulse/lanepulse.conf</code>, LanePulse log <code>/data/lanepulse/logs/server.log</code>, install log <code>/data/lanepulse/install.log</code>. Without sudo, the settings are in <code>/data/lanepulse/lanepulse.conf</code>.</p>
+</body></html>

@@ -1,0 +1,40 @@
+LanePulse server kit for Red Hat / Ubuntu with an NVIDIA L40S  -  OFFLINE (kit 2.2)
+==================================================================================
+The server needs NO internet, and nothing here ever tries to go online.
+
+THE KIT
+  check-prerequisites.sh    checks the server, the L40S, the folder and the package; changes nothing
+  install.sh                installs the LanePulse version found in this folder, INTO this folder
+  uninstall.sh              removes LanePulse; keeps your missions, results, models and backups
+  lib/                      shared by the three scripts - keep it next to them
+  LanePulse L40S server installation guide.pdf    the full guide
+
+THE LANEPULSE PACKAGE must be in the same folder (the complete offline package already has it):
+  lanepulse-server-<version>-linux-x86_64.tar.gz        (one file, about 10.6 GB; e.g. 0.2.22)
+  or all its pieces .001, .002, ...
+  SHA256SUMS from the same release (it is how every byte is checked)
+  Do not unpack it.
+  Copy the CONTENTS of this folder to /data/lanepulse on the server (scp, or a USB disk formatted exFAT/NTFS).
+  If a file is missing, the scripts name it and stop.
+
+ON THE SERVER (example folder /data/lanepulse; run everything from there, with sudo)
+  cd /data/lanepulse
+  sudo bash check-prerequisites.sh            READY / READY WITH WARNINGS / NOT READY, report in prerequisites-report.txt
+  sudo bash install.sh                        lets you choose a free web port, installs, then prints the address
+                                              (http://<server>:<port>) and the password
+
+  LanePulse then lives in /data/lanepulse: lanepulse-<version>/ and current (program), data/, models/, backups/, logs/.
+  Without sudo (bash install.sh) it runs as you instead of as a system service; use the same way for all three scripts.
+
+DRIVER: a 580 driver (580.65 or newer) needs nothing more. Older? Put NVIDIA's .run installer (580 branch,
+  downloaded from nvidia.com on another computer) in drivers/ and run  sudo bash install.sh --install-driver
+  (guide, section 4).
+SYSTEM PACKAGES the checks may ask for (gcc, make, kernel-devel, ...): install them from the Red Hat DVD/ISO
+  mounted as a local repository, or put their .rpm files in drivers/ (guide, section 3).
+
+UPDATE      put the new version's package in /data/lanepulse, then:  sudo bash install.sh
+UNINSTALL   sudo bash uninstall.sh --dry-run     (shows what would happen)
+            sudo bash uninstall.sh               (removes the program, keeps data/, models/, backups/)
+            sudo bash uninstall.sh --purge       (also deletes them; asks you to type DELETE)
+
+Every script writes what it showed to install.log / uninstall.log in the folder. Each has --help.
