@@ -771,7 +771,7 @@ class JobManager:
     def auto_learn(self, mission_id: str) -> dict:
         """One step of the automatic learning loop of a mission in Run mode "full auto": when enough new reviews have
         built up and nothing else is training, freeze a dataset version and start a training round. The round's end
-        (``_auto_decide``) switches the mission to the new model only if it beat the model it started from."""
+        (``_auto_decide``) switches the mission to the new model only if it clearly beat the model in use."""
         from .. import models, training_env
         from ..learning import LearningError, LearningService, ModelLibrary
         m = DataRoot(self.data_root).open_mission(mission_id)
@@ -856,14 +856,16 @@ class JobManager:
         return st | {"state": "training", "dataset_id": ds["id"], "job": job.snapshot()}
 
     def _auto_decide(self, m, ls, job: Job, run_id: int, r: dict, p: dict) -> None:
-        """End of an automatic round: adopt the new model for this mission only when it did better."""
-        from ..learning import ModelLibrary
-        better = job.result.get("improved")
+        """End of an automatic round: adopt the new model for this mission only when it clearly did better than the
+        model in use, which is not always the one it started from (that may be one that cannot be trained further)."""
+        from ..learning import ModelLibrary, clearly_better
+        new, cur = (ls.evaluation(job.result[k])["report"]["overall"] if job.result.get(k) else None
+                    for k in ("evaluation", "current_evaluation"))
+        better, why = clearly_better(new, cur)
         if not better:
-            why = ("it did not do better than the model it started from" if better is False else
-                   "it could not be compared with the model it started from"
-                   + (f" ({job.result.get('evaluation_error') or job.result.get('baseline_error')})"
-                      if job.result.get("evaluation_error") or job.result.get("baseline_error") else ""))
+            error = job.result.get("evaluation_error") or job.result.get("current_error")
+            if error and not (new and cur):
+                why += f" ({error})"
             ls.auto_log("kept", training_run=run_id, model=r, reason=why, model_in_use=p.get("previous_model"))
             return
         lib = ModelLibrary(self.data_root, Path(p["models_root"]) if p.get("models_root") else None)
@@ -875,9 +877,10 @@ class JobManager:
         lib.save(name, r["name"], r["version"], "auto", "Trained and adopted by the automatic learning loop.",
                  mission_id=m.id, evaluation_id=job.result.get("evaluation"),
                  summary=(ev or {}).get("report", {}).get("overall") if ev else None)
-        m.update_config("auto", f"model set to {name} (automatic round {run_id}, better than the model before)",
+        m.update_config("auto", f"model set to {name} (automatic round {run_id}, clearly better than the model in use)",
                         vehicle_model=name)
-        ls.auto_log("adopted", training_run=run_id, model=r, saved_as=name, previous_model=p.get("previous_model"))
+        ls.auto_log("adopted", training_run=run_id, model=r, saved_as=name, reason=why,
+                    previous_model=p.get("previous_model"))
         job.result["adopted"] = name
 
     def start_auto_loop(self, interval_s: float = 120.0) -> None:

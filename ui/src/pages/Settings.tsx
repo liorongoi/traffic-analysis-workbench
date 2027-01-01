@@ -156,7 +156,7 @@ export default function Settings({ section }: { section?: string }) {
           </Card>
           <Card title="Learning" id="set-learning" lead="How a mission's model improves from your reviews.">
             <div className="seg two" role="radiogroup" aria-label="Run mode">
-              {([["manual", "I decide each step", "Freeze data, train and compare when you choose"], ["auto", "Full auto", "Trains a round after enough new reviews, keeps the better model"]] as const).map(([v, l, h]) =>
+              {([["manual", "I decide each step", "Freeze data, train and compare when you choose"], ["auto", "Full auto", "Trains a round after enough new reviews, switches only to a clearly better model"]] as const).map(([v, l, h]) =>
                 <button key={v} role="radio" aria-checked={d.both.run_mode === v} className={d.both.run_mode === v ? "on" : ""} onClick={() => change("both", { run_mode: v })}><b>{l}</b><small>{h}</small></button>)}
             </div>
             {d.both.run_mode === "auto" && <div className="row" style={{ marginTop: 10 }}>

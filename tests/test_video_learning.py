@@ -160,13 +160,29 @@ def test_full_auto_adopts_a_better_model_for_the_mission_only(tmp_path):
     jobs = JobManager(tmp_path / "data", detector_factory=lambda: (RedDetector(), {}))
     ls = LearningService(m)
     p = {"models_root": str(models), "previous_model": None}
-    jobs._auto_decide(m, ls, FakeJob({"improved": False}), 1, {"name": "yolox-s-tuned", "version": "a1"}, p)
-    assert m.config().vehicle_model is None and ls.auto_history()[0]["action"] == "kept"
-    job = FakeJob({"improved": True})
+
+    def scored(f1, references=400, full_images=40):
+        report = {"overall": {"f1": f1, "references": references, "full_images": full_images}}
+        return ls.con.execute(
+            "INSERT INTO evaluation(split,model,state,author,created_at,report) VALUES ('test','{}','completed','auto','t',?)",
+            (json.dumps(report),)).lastrowid
+
+    used = scored(0.80)
+    for result, why in (
+        # Better than the model it started from, but not than the one the mission uses.
+        ({"improved": True, "evaluation": scored(0.78), "current_evaluation": used}, "did not do better"),
+        ({"improved": True, "evaluation": scored(0.801), "current_evaluation": used}, "too little to be sure"),
+        ({"improved": True, "evaluation": scored(0.9), "current_error": "no such model"}, "no such model"),
+    ):
+        jobs._auto_decide(m, ls, FakeJob(result), 1, {"name": "yolox-s-tuned", "version": "a1"}, p)
+        h = ls.auto_history()[0]
+        assert m.config().vehicle_model is None and h["action"] == "kept" and why in h["detail"]["reason"]
+    job = FakeJob({"improved": True, "evaluation": scored(0.84), "current_evaluation": used})
     jobs._auto_decide(m, ls, job, 2, {"name": "yolox-s-tuned", "version": "a2"}, p)
     assert m.config().vehicle_model == job.result["adopted"] == "v auto 2"
     h = ls.auto_history()[0]
     assert h["action"] == "adopted" and h["detail"]["saved_as"] == "v auto 2" and h["detail"]["previous_model"] is None
+    assert "F1 0.840 against 0.800" in h["detail"]["reason"]
 
 
 # ------------------------------------------------------------------ SAM 3.1 as the teacher

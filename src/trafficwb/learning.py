@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import shutil
 import stat
@@ -139,6 +140,38 @@ def improved(new: dict | None, base: dict | None) -> bool | None:
         return a > b
     ap_a, ap_b = new.get("ap50"), base.get("ap50")
     return ap_a is not None and ap_b is not None and ap_a > ap_b + 1e-4
+
+
+# Full auto switches a mission's model with nobody looking, so it asks for more than `improved` does.
+AUTO_VEHICLES = 50         # labelled vehicles the test images must hold
+AUTO_FULL_IMAGES = 10      # fully reviewed test images: wrong boxes are only counted on these
+AUTO_GAIN = 0.02           # the least F1 gain, however many vehicles there are
+AUTO_CHANCE = 0.5          # the gain asked for with n vehicles is this over the square root of n: 0.07 at 50, 0.05 at 100
+
+
+def clearly_better(new: dict | None, current: dict | None) -> tuple[bool, str]:
+    """May full auto replace the model in use with the new one? Returns (yes or no, why).
+
+    new/current: the "overall" part of their evaluations on the same test images. Every round is compared on largely
+    the same test images, so sooner or later a model comes out slightly ahead by luck. The gain must therefore be
+    larger than chance explains, and the fewer vehicles the test images hold, the larger.
+    """
+    if not new or not current:
+        return False, "it could not be compared with the model in use"
+    n, full = new.get("references") or 0, new.get("full_images") or 0
+    if n < AUTO_VEHICLES or full < AUTO_FULL_IMAGES:
+        return False, (f"the test images are too few to tell ({n} vehicles, {full} fully reviewed images; full auto needs "
+                       f"{AUTO_VEHICLES} and {AUTO_FULL_IMAGES}). Review more images")
+    a, b = new.get("f1"), current.get("f1")
+    if a is None or b is None:
+        return False, "it could not be compared with the model in use"
+    need = max(AUTO_GAIN, AUTO_CHANCE / math.sqrt(n))
+    figures = f"F1 {a:.3f} against {b:.3f} for the model in use, on {n} vehicles"
+    if a - b >= need - 1e-9:
+        return True, figures
+    if a > b:
+        return False, f"it did better by too little to be sure ({figures}; a gain of {need:.3f} is needed)"
+    return False, f"it did not do better than the model in use ({figures})"
 
 
 def _iou(a, b) -> float:

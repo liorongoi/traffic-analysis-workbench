@@ -1000,7 +1000,7 @@ function RunModeCard({ s, missionId, act }: { s: any; missionId: string; act: Ac
       <h2 style={{ marginTop: 0 }}>Run mode</h2>
       <div className="seg" role="radiogroup" aria-label="Run mode">
         {[["manual", "Manual decisions", "You freeze datasets, train, compare and choose the model."],
-          ["auto", "Full auto", "Rounds run by themselves; a new model is used only if it did better."]].map(([k, t, d]) => (
+          ["auto", "Full auto", "Rounds run by themselves; a new model is used only if it clearly did better."]].map(([k, t, d]) => (
           <button key={k} role="radio" aria-checked={mode === k} className={mode === k ? "on" : ""} onClick={() => setMode(k)}>
             <strong>{t}</strong><small>{d}</small></button>))}
       </div>
@@ -1034,7 +1034,7 @@ function RunModeCard({ s, missionId, act }: { s: any; missionId: string; act: Ac
         </div>)}
       {mode === "auto" && <p className="muted">In full auto, once enough new decisions have built up (confirmed or rejected events,
         approved images or recordings, corrected boxes), a dataset version is frozen, the model this mission uses is trained further
-        and both are tested on the same test images. The mission switches to the new model only if it scored better; otherwise
+        and both are tested on the same test images. The mission switches to the new model only if it scored clearly better than the one in use; otherwise
         it keeps its model and the data carries over to the next round. The model in production use for other missions never
         changes by itself. To undo a switch, choose the earlier model under Saved models.</p>}
       {a.run_mode === "auto" && !changed && <p><strong>{a.new_reviews}</strong> of {a.auto_min_reviews} new decisions toward the next round.</p>}
@@ -1065,7 +1065,7 @@ function autoText(h: any): string {
     case "mode": return d.run_mode === "auto" ? `Full auto turned on by ${d.author}` : `Manual decisions chosen by ${d.author}`;
     case "waiting": return `Waiting: ${d.reason}`;
     case "train": return `Round started on dataset version ${d.dataset_id} (${d.epochs} epochs, from ${d.start_from === "coco" ? "the released YOLOX-s" : d.start_from})`;
-    case "adopted": return `Better: the mission now uses “${d.saved_as}”${d.previous_model ? ` instead of “${d.previous_model}”` : ""}`;
+    case "adopted": return `Better: the mission now uses “${d.saved_as}”${d.previous_model ? ` instead of “${d.previous_model}”` : ""}${d.reason ? ` (${d.reason})` : ""}`;
     case "kept": return `Kept the model in use: ${d.reason}`;
     case "teach": return `SAM 3.1 started labelling what nobody reviewed (${d.untaught} new ${d.untaught === 1 ? "item" : "items"})`;
     case "taught": return `SAM 3.1 labelled ${d.labelled}${d.left ? `; ${d.left} left for the next rounds` : ""}`;

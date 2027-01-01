@@ -303,6 +303,22 @@ def test_improved_compares_f1_then_ap():
     assert improved(None, {"f1": 0.8}) is None
 
 
+def test_full_auto_asks_for_a_gain_that_chance_does_not_explain():
+    from trafficwb.learning import clearly_better
+
+    def better(new, current, vehicles, full=40):
+        size = {"references": vehicles, "full_images": full}
+        return clearly_better({"f1": new} | size, {"f1": current} | size)[0]
+
+    assert not better(0.9001, 0.9, 5000)
+    assert better(0.92, 0.9, 5000) and not better(0.915, 0.9, 5000)      # never less than 0.02
+    assert better(0.85, 0.8, 100) and not better(0.84, 0.8, 100)         # with 100 vehicles, 0.05
+    assert not better(0.95, 0.5, 49) and not better(0.95, 0.5, 400, full=9)
+    assert not clearly_better(None, {"f1": 0.8})[0] and not clearly_better({"f1": 0.8}, None)[0]
+    partial = {"f1": None, "recall": 0.9, "references": 400, "full_images": 40}
+    assert not clearly_better(partial, partial | {"recall": 0.5})[0]
+
+
 def test_saved_models_are_frozen_and_checked(tmp_path):
     import os
     from trafficwb.learning import ModelLibrary

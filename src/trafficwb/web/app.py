@@ -2189,7 +2189,7 @@ def create_app(data_root: Path | str, detector_factory: Callable | None = None,
     @app.put("/api/missions/{mission_id}/run-mode")
     def run_mode_set(body: RunModeBody, m: Mission = Depends(mission), u: User = Depends(user)):
         """Manual decisions (the operator builds datasets, trains and chooses the model) or full auto (the loop does
-        it and adopts a new model for this mission only when it did better)."""
+        it and adopts a new model for this mission only when it clearly did better)."""
         from ..store import RUN_MODES, TEACHERS
         if body.run_mode not in RUN_MODES:
             raise ApiError(400, "invalid", "Run mode must be manual or auto.")
