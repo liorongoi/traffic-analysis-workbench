@@ -164,7 +164,8 @@ def test_full_auto_adopts_a_better_model_for_the_mission_only(tmp_path):
     def scored(f1, references=400, full_images=40):
         report = {"overall": {"f1": f1, "references": references, "full_images": full_images}}
         return ls.con.execute(
-            "INSERT INTO evaluation(split,model,state,author,created_at,report) VALUES ('test','{}','completed','auto','t',?)",
+            "INSERT INTO evaluation(split,model,state,author,created_at,sources,report) "
+            "VALUES ('test','{}','completed','auto','t','[]',?)",
             (json.dumps(report),)).lastrowid
 
     used = scored(0.80)
