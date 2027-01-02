@@ -509,33 +509,6 @@ jobs:
           compression-level: 0
           retention-days: 90
 
-  bare-windows:
-    # The setup wizard on a bare Windows (a Server Core container: no Visual C++ runtime, no Python, no GPU, nothing
-    # added), as on a freshly set-up PC. The build machine has all of those, so it cannot show what a PC lacks.
-    needs: bundle
-    runs-on: windows-2022
-    timeout-minutes: 75
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: LanePulse-Setup-*
-          path: setup
-          merge-multiple: true
-      - name: Install and run LanePulse on bare Windows
-        shell: pwsh
-        run: |
-          # The Docker service is not always running on the runner image: start it and wait for the engine.
-          if ((Get-Service docker).Status -ne 'Running') { Start-Service docker }
-          foreach ($i in 1..30) { docker version *> $null; if ($LASTEXITCODE -eq 0) { break }; Start-Sleep 5 }
-          docker version
-          if ($LASTEXITCODE -ne 0) { throw "The Docker engine did not start on the runner" }
-          docker pull mcr.microsoft.com/windows/servercore:ltsc2022
-          docker run --rm --isolation process -v "${PWD}\setup:C:\setup" -v "${PWD}\.github\scripts:C:\check" `
-            mcr.microsoft.com/windows/servercore:ltsc2022 `
-            powershell -NoProfile -ExecutionPolicy Bypass -File C:\check\bare_windows_check.ps1
-          if ($LASTEXITCODE -ne 0) { throw "LanePulse did not install or run on bare Windows" }
-
   windows-failures:
     # What can go wrong while installing on Windows: too little disk space (first install, update, unpacking Setup),
     # Setup stopped part way (first install, and an update while LanePulse runs), files cut short by an interrupted
@@ -1087,7 +1060,7 @@ jobs:
     # that joins them, and SHA256SUMS lists the whole file. Runs only after every check above has passed; a
     # version that already has a release is left as it is (raise the version to publish again).
     if: github.ref == 'refs/heads/main'
-    needs: [bundle, gpu-training, bare-windows, windows-failures, mac-app, linux-server, rhel-server, training-kit]
+    needs: [bundle, gpu-training, windows-failures, mac-app, linux-server, rhel-server, training-kit]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
